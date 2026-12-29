@@ -2,23 +2,20 @@
 __pycache__/
 *.py[cod]
 *.egg-info/
-.venv/
-venv/
 
 # PyInstaller
 build/
 dist/
-*.exe
-*.pkg
 *.spec.bak
 
-# 本地存档与备份
+# 本地卡池缓存（运行时自动生成，不入库）
+data/card_cache.json
+
+# 存档
 save.json
-*.bak
-*.bak_*
-*.log
+save.json.bak
 
 # 编辑器
 .vscode/
 .idea/
-.DS_Store
+*.log
