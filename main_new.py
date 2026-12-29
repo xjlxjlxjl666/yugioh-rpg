@@ -85,11 +85,10 @@ NPCS = [
     {"x": 33, "y": 8, "name": "牌商", "deck": "RIVAL", "line": "卡，我用决斗换的。"},
 ]
 
-SHOP_STOCK = [
-    ("强欲之壶", 200), ("治疗之泉", 200), ("闪电", 250),
-    ("双头龙", 300), ("暗黑骑士盖亚", 450), ("黑魔术师", 600),
-    ("真红眼黑龙", 600), ("青眼白龙", 900),
-]
+# 常驻在售基础卡（其余货架每次进店从全卡池刷新）
+MAX_DECK = 60
+
+SHOP_BASE = ["强欲之壶", "治疗之神 迪安·凯特", "火球", "黑洞", "天使的施舍"]
 
 
 def save_path():
@@ -159,7 +158,7 @@ class Game(object):
         self.steps_since_enc = 0
         self.menu_open = False
         self.menu_cur = 0
-        self.menu_items = ["查看卡组", "保存进度", "关闭"]
+        self.menu_items = ["查看卡组", "卡牌图鉴", "保存进度", "关闭"]
 
     # ---------- 绘制 ----------
     def cam(self):
@@ -337,36 +336,85 @@ class Game(object):
         else:
             self.show_text("决斗失败……调整卡组再来一次吧。")
 
+    def shop_stock(self):
+        """货架：基础卡常驻 + 按胜场解锁星级从全卡池随机"""
+        tier = min(12, 4 + self.data.get("wins", 0) // 2)
+        pool = [n for n in cd.MONSTER_LIST if cd.MON_INFO[n]["star"] <= tier]
+        rng = random.Random()
+        picks = rng.sample(pool, min(6, len(pool))) if pool else []
+        names = SHOP_BASE + picks
+        out = []
+        for n in names:
+            try:
+                out.append(cd.Card(n))
+            except KeyError:
+                continue
+        return out
+
     def open_shop(self):
         cur = 0
+        stock = self.shop_stock()
         while True:
             self.logic.fill(C_DARK)
-            battle._text(self.logic, self.fonts[0], "卡店  金币 %d" % self.data["coins"], 20, 14, C_GOLD)
-            battle._text(self.logic, self.fonts[2], "↑↓选择 / 回车购买 / ESC离开", 20, 38, (170, 180, 200))
-            y = 58
-            for i, (name, price) in enumerate(SHOP_STOCK):
-                on = i == cur
+            battle._text(self.logic, self.fonts[0], "卡店  金币 %d" % self.data["coins"], 18, 10, C_GOLD)
+            battle._text(self.logic, self.fonts[2], "↑↓选择  回车买下  R换货  ESC离开", 18, 32, (170, 180, 200))
+            y = 52
+            for i, c in enumerate(stock):
+                on = (i == cur)
                 if on:
-                    self.logic.fill((44, 66, 104), (14, y - 2, LOGIC_W - 28, 18))
-                c = cd.Card(name)
-                txt = "%s  %s  %d G" % (name, c.brief() if c.kind == "怪兽" else "魔法", price)
-                battle._text(self.logic, self.fonts[2], txt, 22, y, C_GOLD if on else C_TEXT)
-                y += 20
+                    self.logic.fill((44, 66, 104), (10, y - 2, 286, 20))
+                price = cd.price_of(c)
+                if c.kind == "怪兽":
+                    txt = "%s %d/%d" % (c.name[:8], c.atk, c.df)
+                else:
+                    txt = "%s [魔法]" % c.name[:8]
+                if on:
+                    col = C_GOLD
+                elif self.data["coins"] < price:
+                    col = (120, 122, 134)
+                else:
+                    col = C_TEXT
+                battle._text(self.logic, self.fonts[2], txt, 20, y, col)
+                battle._text(self.logic, self.fonts[2], "%dG" % price, 268, y, col)
+                y += 21
+            # 右侧大图预览
+            sel = stock[cur]
+            try:
+                if sel.kind == "怪兽":
+                    pic = sprites.monster_sprite_big(sel.name)
+                else:
+                    pic = sprites.spell_sprite_big(sel.effect)
+                self.logic.blit(pygame.transform.scale(pic, (80, 80)), (LOGIC_W - 104, 92))
+            except Exception:
+                pass
+            battle._text(self.logic, self.fonts[2], "持有 %dG" % self.data["coins"], LOGIC_W - 110, 200, C_GOLD)
             self.present()
             key = self.wait_key()
             if key is None:
                 return
             if key in (pygame.K_UP, pygame.K_w):
-                cur = (cur - 1) % len(SHOP_STOCK)
+                cur = (cur - 1) % len(stock)
             elif key in (pygame.K_DOWN, pygame.K_s):
-                cur = (cur + 1) % len(SHOP_STOCK)
+                cur = (cur + 1) % len(stock)
+            elif key == pygame.K_r:
+                stock = self.shop_stock()
+                cur = 0
             elif key in (pygame.K_RETURN, pygame.K_KP_ENTER):
-                name, price = SHOP_STOCK[cur]
+                c = stock[cur]
+                price = cd.price_of(c)
+                deck_now = build_deck(self.data)
+                if len(deck_now) >= MAX_DECK:
+                    self.show_text("卡组已满 %d 张，先精简再加卡。" % MAX_DECK)
+                    continue
+                same = sum(1 for x in deck_now if x.name == c.name)
+                if same >= 3:
+                    self.show_text("%s 已达 3 张上限。" % c.name)
+                    continue
                 if self.data["coins"] >= price:
                     self.data["coins"] -= price
-                    self.data["extra"].append(name)
+                    self.data["extra"].append(c.name)
                     write_save(self.data)
-                    self.show_text("购入 %s，已加入卡组。" % name)
+                    self.show_text("买下 %s，已加入卡组。" % c.name)
                 else:
                     self.show_text("金币不足，还差 %d。" % (price - self.data["coins"]))
             elif key in (pygame.K_ESCAPE, pygame.K_0):
@@ -401,6 +449,79 @@ class Game(object):
         self.present()
         self.wait_key()
 
+    def open_codex(self):
+        """全卡池图鉴：按种族筛选浏览，选中卡显示形象与详情"""
+        races = ["全部"]
+        for n in cd.MONSTER_LIST:
+            r = cd.MON_INFO[n]["race"]
+            if r not in races:
+                races.append(r)
+        cache = {}
+        ri = 0
+        idx = 0
+        while True:
+            race = races[ri]
+            if race not in cache:
+                cache[race] = [n for n in cd.MONSTER_LIST
+                               if race == "全部" or cd.MON_INFO[n]["race"] == race]
+            pool = cache[race]
+            total = len(pool)
+            if total == 0:
+                idx = 0
+            per = 10
+            pages = max(1, (total + per - 1) // per)
+            page = idx // per if total else 0
+            self.logic.fill(C_DARK)
+            battle._text(self.logic, self.fonts[0], "图鉴  %s  %d种" % (race, total), 16, 8, C_GOLD)
+            battle._text(self.logic, self.fonts[2], "←→种族  ↑↓翻看  ESC返回", 16, 30, (170, 180, 200))
+            y = 50
+            start = page * per
+            for i in range(start, min(start + per, total)):
+                n = pool[i]
+                info = cd.MON_INFO[n]
+                on = (i == idx)
+                if on:
+                    self.logic.fill((44, 66, 104), (10, y - 2, 296, 18))
+                txt = "%s %d/%d %s·%s" % (n[:9], info["atk"], info["df"], info["star"], info["attr"])
+                battle._text(self.logic, self.fonts[2], txt, 16, y, C_GOLD if on else C_TEXT)
+                y += 18
+            battle._text(self.logic, self.fonts[2], "%d/%d 第%d/%d页" % (idx + 1 if total else 0, total, page + 1, pages),
+                         16, LOGIC_H - 16, (150, 158, 176))
+            if total:
+                sel = pool[idx]
+                info = cd.MON_INFO[sel]
+                try:
+                    img = pygame.transform.scale(sprites.monster_sprite_big(sel), (96, 96))
+                    self.logic.blit(img, (LOGIC_W - 118, 54))
+                except Exception:
+                    pass
+                battle._text(self.logic, self.fonts[1], sel[:8], LOGIC_W - 128, 158, C_GOLD)
+                battle._text(self.logic, self.fonts[2], "%s %s %d星" % (info["race"], info["attr"], info["star"]),
+                             LOGIC_W - 128, 178, (200, 208, 224))
+                battle._text(self.logic, self.fonts[2], "攻%d 防%d" % (info["atk"], info["df"]),
+                             LOGIC_W - 128, 194, C_TEXT)
+                desc = info["desc"]
+                yy = 212
+                for k in range(0, min(len(desc), 48), 12):
+                    battle._text(self.logic, self.fonts[2], desc[k:k + 12], LOGIC_W - 128, yy, (168, 176, 196))
+                    yy += 14
+            self.present()
+            key = self.wait_key()
+            if key is None:
+                return
+            if key in (pygame.K_ESCAPE, pygame.K_0):
+                return
+            if key in (pygame.K_UP, pygame.K_w) and total:
+                idx = (idx - 1) % total
+            elif key in (pygame.K_DOWN, pygame.K_s) and total:
+                idx = (idx + 1) % total
+            elif key in (pygame.K_LEFT, pygame.K_a):
+                ri = (ri - 1) % len(races)
+                idx = 0
+            elif key in (pygame.K_RIGHT, pygame.K_d):
+                ri = (ri + 1) % len(races)
+                idx = 0
+
     def wait_key(self):
         while True:
             for ev in pygame.event.get():
@@ -434,6 +555,8 @@ class Game(object):
                             self.menu_open = False
                             if sel == "查看卡组":
                                 self.open_deck()
+                            elif sel == "卡牌图鉴":
+                                self.open_codex()
                             elif sel == "保存进度":
                                 write_save(self.data)
                                 self.show_text("进度已保存。")
