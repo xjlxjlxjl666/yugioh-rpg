@@ -1,4 +1,7 @@
-# 卡牌数据库：从 data/cards.json 加载全量卡池（官方中文卡名/数值）
+# 卡牌数据库
+#   仓库只保存卡片 ID（data/card_ids.json，约 55KB）
+#   完整卡牌信息走「本地缓存优先 + 百鸽 API 按需补齐」
+#   数据来源：https://ygocdb.com/  接口 /api/v0/cards.zip 与 /api/v0/card/{id}
 # 兼容旧接口：MONSTERS / SPELLS / Card / STARTER_DECK / RIVAL_DECK / BOSS_DECK
 
 import json
@@ -8,7 +11,28 @@ import sys
 
 MAX_ATK = 5000
 
-# ---------------------------------------------------------------- 数据定位
+API_BASE = "https://ygocdb.com/api/v0"
+API_ZIP = API_BASE + "/cards.zip"
+API_CARD = API_BASE + "/card/%d"
+CACHE_TTL = 7 * 24 * 3600      # 缓存超过 7 天尝试更新一次
+
+RACE = {0x1: "战士", 0x2: "魔法师", 0x4: "天使", 0x8: "恶魔", 0x10: "不死",
+        0x20: "机械", 0x40: "水", 0x80: "炎", 0x100: "岩石", 0x200: "鸟兽",
+        0x400: "植物", 0x800: "昆虫", 0x1000: "雷", 0x2000: "龙", 0x4000: "兽",
+        0x8000: "兽战士", 0x10000: "恐龙", 0x20000: "鱼", 0x40000: "海龙",
+        0x80000: "爬虫类", 0x100000: "念动力", 0x200000: "幻神兽",
+        0x400000: "创造神", 0x800000: "幻龙", 0x1000000: "电子界"}
+ATTR = {0x1: "地", 0x2: "水", 0x4: "炎", 0x8: "风", 0x10: "光", 0x20: "暗", 0x40: "神"}
+
+
+def _pick(v, table):
+    for bit, name in table.items():
+        if v & bit:
+            return name
+    return "无"
+
+
+# ---------------------------------------------------------------- 路径定位
 def _base_dir():
     """源码运行取本文件目录；PyInstaller 打包后取解包目录。"""
     if getattr(sys, "frozen", False):
@@ -16,26 +40,169 @@ def _base_dir():
     return os.path.dirname(os.path.abspath(__file__))
 
 
-def _candidates():
+def _work_dir():
+    """exe（或源码）所在的真实目录，用于写缓存。"""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def _find(name, extra=()):
+    """在多个候选位置查找数据文件。"""
     here = os.path.dirname(os.path.abspath(__file__))
-    c = [os.path.join(_base_dir(), "data", "cards.json"),
-         os.path.join(here, "data", "cards.json"),
-         os.path.join(os.path.dirname(os.path.realpath(sys.argv[0])), "data", "cards.json")]
-    return c
-
-
-def _load_json():
-    for p in _candidates():
+    paths = [
+        os.path.join(_work_dir(), "data", name),
+        os.path.join(_base_dir(), "data", name),
+        os.path.join(here, "data", name),
+    ] + list(extra)
+    for p in paths:
         if os.path.exists(p):
-            try:
-                with open(p, "r", encoding="utf-8") as f:
-                    return json.load(f)
-            except Exception:
-                pass
+            return p
     return None
 
 
-_RAW = _load_json() or {"monsters": [], "spells": []}
+def _read_json(path):
+    if not path:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------- 卡池缓存
+CARD_IDS = []            # 可玩怪兽 ID
+CACHE = {}               # id -> [名字, 攻, 守, 星, 种族, 属性, 描述, 是否通常]
+CACHE_SOURCE = "none"    # builtin / cache / network / none
+
+
+def cache_file():
+    return os.path.join(_work_dir(), "data", "card_cache.json")
+
+
+def load_ids():
+    raw = _read_json(_find("card_ids.json"))
+    if not raw:
+        return []
+    return [int(x) for x in raw.get("ids", [])]
+
+
+def load_cache():
+    raw = _read_json(_find("card_cache.json"))
+    if not raw:
+        return {}
+    cards = raw.get("cards") or {}
+    return {int(k): v for k, v in cards.items()}
+
+
+def _write_cache(cards, digest=""):
+    path = cache_file()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"version": 3, "zip_md5": digest, "cards": {str(k): v for k, v in cards.items()}},
+                      f, ensure_ascii=False, separators=(",", ":"))
+        return True
+    except Exception:
+        return False
+
+
+def _http_get(url, timeout=15):
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "YGO-RPG/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def fetch_missing(ids, timeout=15, log=None):
+    """联网补齐缺失的卡片信息，成功返回新增条数。"""
+    if not ids:
+        return 0
+    got = {}
+    # 首选一次性全量包（一次请求拿齐，最省事）
+    try:
+        import io
+        import zipfile
+        raw = _http_get(API_ZIP, timeout=timeout)
+        z = zipfile.ZipFile(io.BytesIO(raw))
+        full = json.loads(z.read("cards.json").decode("utf-8"))
+        want = set(ids)
+        for c in full.values():
+            cid = int(c.get("id", 0))
+            if cid not in want:
+                continue
+            d = c.get("data") or {}
+            t = d.get("type", 0)
+            got[cid] = [
+                (c.get("cn_name") or c.get("sc_name") or str(cid)),
+                int(d.get("atk", 0) or 0), int(d.get("def", 0) or 0), int(d.get("level", 1) or 1),
+                _pick(d.get("race", 0), RACE), _pick(d.get("attribute", 0), ATTR),
+                ((c.get("text") or {}).get("desc") or "").replace("\r", " ").replace("\n", " ").strip()[:44],
+                1 if (t & 0x10) else 0,
+            ]
+        if log:
+            log("卡池已从网络更新 %d 张" % len(got))
+    except Exception:
+        # 退化为逐张接口
+        for cid in list(ids)[:400]:
+            try:
+                c = json.loads(_http_get(API_CARD % cid, timeout=6).decode("utf-8"))
+                d = c.get("data") or {}
+                got[cid] = [
+                    (c.get("text") or {}).get("name", str(cid)),
+                    int(d.get("atk", 0) or 0), int(d.get("def", 0) or 0), int(d.get("level", 1) or 1),
+                    _pick(d.get("race", 0), RACE), _pick(d.get("attribute", 0), ATTR),
+                    ((c.get("text") or {}).get("desc") or "").replace("\r", " ").replace("\n", " ").strip()[:44],
+                    1 if ((d.get("type", 0)) & 0x10) else 0,
+                ]
+            except Exception:
+                continue
+        if log and got:
+            log("卡池逐张补齐 %d 张" % len(got))
+    return got
+
+
+def ensure_cache(allow_network=True, log=None):
+    """确保卡池可用：本地缓存 -> 联网补齐 -> 内置经典卡兜底。"""
+    global CARD_IDS, CACHE, CACHE_SOURCE
+    CARD_IDS = load_ids()
+    CACHE = load_cache()
+    CACHE_SOURCE = "cache" if CACHE else "none"
+    if allow_network and CARD_IDS:
+        missing = [i for i in CARD_IDS if i not in CACHE]
+        # 缓存缺失过多时一次性补齐（首次运行）
+        if missing and (len(missing) > 50 or not CACHE):
+            got = fetch_missing(CARD_IDS, log=log)
+            if got:
+                CACHE.update(got)
+                _write_cache(CACHE)
+                CACHE_SOURCE = "network"
+    return len(CACHE)
+
+
+# ---------------------------------------------------------------- 魔法卡（引擎可实现的效果，手工挑选）
+SPELL_RAW = [
+    ("强欲之壶", "draw", 2, "从卡组抽 2 张卡。"),
+    ("天使的施舍", "draw", 3, "抽 3 张卡，然后弃掉 2 张。"),
+    ("暗之诱惑", "draw", 2, "抽 2 张卡。"),
+    ("贪欲之壶", "draw", 2, "墓地回到卡组，抽 2 张卡。"),
+    ("成金哥布林", "draw", 1, "对手恢复 1000 LP，自己抽 1 张。"),
+    ("治疗之神 迪安·凯特", "heal", 1000, "自己恢复 1000 LP。"),
+    ("天使的鲜血", "heal", 1000, "自己恢复 1000 LP。"),
+    ("魔族的咖喱", "heal", 500, "自己恢复 500 LP。"),
+    ("火球", "damage", 500, "给予对手 500 点伤害。"),
+    ("火刑", "damage", 600, "给予对手 600 点伤害。"),
+    ("雷鸣", "damage", 300, "给予对手 300 点伤害。"),
+    ("死亡流星", "damage", 1000, "给予对手 1000 点伤害。"),
+    ("黑洞", "destroy_all", 0, "破坏场上所有怪兽。"),
+    ("雷击", "destroy_opp", 0, "破坏对手场上所有怪兽。"),
+    ("恶魔之斧", "buff_atk", 1000, "装备怪兽攻击力上升 1000。"),
+    ("巨大化", "buff_atk", 1000, "装备怪兽攻击力翻倍。"),
+    ("魔导师之力", "buff_atk", 500, "每有 1 张魔法·陷阱，攻击力上升 500。"),
+]
+
+_RAW = {"monsters": [], "spells": [{"n": n, "e": e, "amt": a, "desc": d} for n, e, a, d in SPELL_RAW]}
 
 # ---------------------------------------------------------------- 内置经典卡（旧译名，有手绘像素模板）
 LEGACY_MONSTERS = [
@@ -73,26 +240,45 @@ MONSTERS = {}      # name -> (atk, df, star, desc)  兼容旧接口
 MON_INFO = {}      # name -> dict(race/attr/normal/cid/eff...)
 MONSTER_LIST = []  # 按 ATK 降序，用于图鉴/卡组构建
 
-for _m in _RAW.get("monsters", []):
-    _n = _m.get("n")
-    if not _n or _n in MON_INFO:
-        continue
-    _a, _d, _s = int(_m.get("a", 0)), int(_m.get("d", 0)), int(_m.get("s", 1))
-    _desc = _m.get("desc", "")
-    MONSTERS[_n] = (_a, _d, _s, _desc)
-    MON_INFO[_n] = {"atk": _a, "df": _d, "star": _s, "desc": _desc,
-                    "race": _m.get("r", "无"), "attr": _m.get("t", "无"),
-                    "normal": bool(_m.get("normal")), "cid": _m.get("id", 0)}
 
-for _n, _a, _d, _s, _desc in LEGACY_MONSTERS:
-    if _n in MON_INFO:
-        continue
-    _race, _attr = LEGACY_STYLE.get(_n, ("无", "无"))
-    MONSTERS[_n] = (_a, _d, _s, _desc)
-    MON_INFO[_n] = {"atk": _a, "df": _d, "star": _s, "desc": _desc,
-                    "race": _race, "attr": _attr, "normal": True, "cid": 0}
+def rebuild_pool():
+    """用当前 CACHE + 内置经典卡重建内存卡池。"""
+    global MONSTERS, MON_INFO, MONSTER_LIST
+    MONSTERS = {}
+    MON_INFO = {}
+    for cid, v in CACHE.items():
+        try:
+            nm, a, d, s, race, attr, desc, is_normal = v
+        except Exception:
+            continue
+        if not nm or nm in MON_INFO:
+            continue
+        a, d, s = int(a), int(d), int(s) if s else 1
+        MONSTERS[nm] = (a, d, s, desc)
+        MON_INFO[nm] = {"atk": a, "df": d, "star": s, "desc": desc,
+                        "race": race, "attr": attr,
+                        "normal": bool(is_normal), "cid": cid}
 
-MONSTER_LIST = sorted(MON_INFO.keys(), key=lambda n: (-MON_INFO[n]["atk"], MON_INFO[n]["name"] if False else n))
+    for _n, _a, _d, _s, _desc in LEGACY_MONSTERS:
+        if _n in MON_INFO:
+            continue
+        _race, _attr = LEGACY_STYLE.get(_n, ("无", "无"))
+        MONSTERS[_n] = (_a, _d, _s, _desc)
+        MON_INFO[_n] = {"atk": _a, "df": _d, "star": _s, "desc": _desc,
+                        "race": _race, "attr": _attr, "normal": True, "cid": 0}
+
+    MONSTER_LIST = sorted(MON_INFO.keys(), key=lambda n: (-MON_INFO[n]["atk"], n))
+    return len(MONSTER_LIST)
+
+
+def sync(allow_network=True, log=None):
+    """补齐卡池并重建内存索引，供菜单/启动时手动刷新调用。"""
+    ensure_cache(allow_network=allow_network, log=log)
+    return rebuild_pool()
+
+
+ensure_cache(allow_network=False)
+rebuild_pool()
 
 # 魔法：name -> (effect, amount, desc)
 SPELLS = {}
