@@ -1,10 +1,17 @@
 ﻿# -*- mode: python ; coding: utf-8 -*-
+import os
+
+_datas = [('data/card_ids.json', 'data')]
+# 本地缓存存在时一并打包，保证离线也能用全量卡池；缺失则首次运行时联网拉取
+_cache = 'data/card_cache.json'
+if os.path.exists(_cache):
+    _datas.append((_cache, 'data'))
 
 a = Analysis(
     ['main_new.py'],
     pathex=[],
     binaries=[],
-    datas=[('data/cards.json', 'data')],
+    datas=_datas,
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
