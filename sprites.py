@@ -541,6 +541,7 @@ def spell_sprite_big(effect="draw"):
 
 
 _BIG_CACHE = {}
+CARD_ART = True          # True：优先用官方卡图；False：用程序化像素图
 _ART_GEN = set()
 
 def _ensure_art(name):
@@ -565,7 +566,35 @@ def _ensure_art(name):
     except Exception:
         return False
 
+def _card_art(name):
+    """取官方卡图（本地缓存命中才返回，未命中会在后台排队下载）。"""
+    try:
+        import cards as _cd
+        import cardart as _ca
+    except Exception:
+        return None
+    info = _cd.MON_INFO.get(name)
+    if not info:
+        return None
+    cid = info.get("cid") or 0
+    if not cid:
+        return None
+    return _ca.get(cid)
+
+
+def use_card_art(on=True):
+    """开关：True 用官方卡图，False 用程序化像素图。"""
+    global CARD_ART
+    CARD_ART = bool(on)
+    _BIG_CACHE.clear()
+    return CARD_ART
+
+
 def monster_sprite_big(name):
+    if CARD_ART:
+        surf = _card_art(name)
+        if surf is not None:
+            return surf
     if name not in MONSTER_TEMPLATES and not _ensure_art(name):
         name = "栗子球"
     surf = _BIG_CACHE.get(name)
@@ -574,7 +603,18 @@ def monster_sprite_big(name):
         _BIG_CACHE[name] = surf
     return surf
 
+
 def monster_sprite_small(name):
+    """小图标：卡图模式下走卡图缩略，否则用像素图缩小。"""
+    if CARD_ART:
+        surf = _card_art(name)
+        if surf is not None:
+            key = ("cs", name)
+            small = _BIG_CACHE.get(key)
+            if small is None:
+                small = pygame.transform.smoothscale(surf, (24, 24))
+                _BIG_CACHE[key] = small
+            return small
     key = ("s", name)
     surf = _BIG_CACHE.get(key)
     if surf is None:
