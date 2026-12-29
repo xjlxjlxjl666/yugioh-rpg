@@ -479,14 +479,108 @@ def build_monster_image(name):
     _add_ground_shadow(s)
     return s
 
+
+# ============ 魔法卡图案 ============
+_SPELL_CACHE = {}
+
+def build_spell_image(effect="draw"):
+    """GBA 风魔法卡面：暗紫底 + 金色魔法阵（按效果换阵型）"""
+    s = pygame.Surface((96, 96), pygame.SRCALPHA)
+    bg = (34, 26, 62)
+    pygame.draw.rect(s, bg, (6, 6, 84, 84))
+    pygame.draw.rect(s, (78, 62, 132), (6, 6, 84, 84), 2)
+    cx, cy = 48, 48
+    gold = (244, 214, 120)
+    dim = (154, 126, 62)
+    # 外圈
+    for r, col in ((34, dim), (30, gold), (22, dim)):
+        pygame.draw.circle(s, col, (cx, cy), r, 2)
+    if effect == "heal":
+        pygame.draw.rect(s, gold, (cx - 4, cy - 18, 8, 36))
+        pygame.draw.rect(s, gold, (cx - 18, cy - 4, 36, 8))
+    elif effect == "damage":
+        pts = [(cx + 2, cy - 26), (cx - 12, cy + 2), (cx - 2, cy + 2),
+               (cx - 8, cy + 26), (cx + 14, cy - 4), (cx + 2, cy - 4)]
+        pygame.draw.polygon(s, (252, 156, 96), pts)
+        pygame.draw.polygon(s, (140, 40, 26), pts, 2)
+    elif effect in ("destroy_all", "destroy_opp"):
+        pygame.draw.circle(s, (250, 120, 90), (cx, cy), 16, 2)
+        for a in range(8):
+            import math
+            ang = a * math.pi / 4
+            x1 = cx + int(20 * math.cos(ang)); y1 = cy + int(20 * math.sin(ang))
+            x2 = cx + int(28 * math.cos(ang)); y2 = cy + int(28 * math.sin(ang))
+            pygame.draw.line(s, gold, (x1, y1), (x2, y2), 2)
+    elif effect == "buff_atk":
+        pygame.draw.polygon(s, gold, [(cx, cy - 24), (cx + 16, cy + 12), (cx - 16, cy + 12)])
+        pygame.draw.polygon(s, (120, 82, 30), [(cx, cy - 24), (cx + 16, cy + 12), (cx - 16, cy + 12)], 2)
+    else:  # draw
+        for i in range(3):
+            pygame.draw.rect(s, gold, (cx - 20 + i * 4, cy - 16 + i * 3, 24, 32), 2)
+    # 六芒星装饰
+    import math
+    for k in range(2):
+        pts = []
+        for i in range(3):
+            ang = (i * 2 * math.pi / 3) + (k * math.pi / 3) - math.pi / 2
+            pts.append((cx + int(26 * math.cos(ang)), cy + int(26 * math.sin(ang))))
+        pygame.draw.polygon(s, dim, pts, 1)
+    _add_outline(s, (14, 10, 26), width=2)
+    _add_shading(s, (255, 248, 220), (12, 10, 24))
+    _add_ground_shadow(s)
+    return s
+
+
+def spell_sprite_big(effect="draw"):
+    key = ("spell", effect)
+    surf = _SPELL_CACHE.get(key)
+    if surf is None:
+        surf = build_spell_image(effect)
+        _SPELL_CACHE[key] = surf
+    return surf
+
+
+_BIG_CACHE = {}
+_ART_GEN = set()
+
+def _ensure_art(name):
+    """卡池内未手绘的怪兽：按种族骨架 + 属性配色程序化生成 GBA 像素形象"""
+    if name in MONSTER_TEMPLATES or name in _ART_GEN:
+        return True
+    try:
+        import cards as _cd
+        import monster_art as _ma
+    except Exception:
+        return False
+    info = getattr(_cd, "MON_INFO", {}).get(name)
+    if not info:
+        return False
+    try:
+        tmpl, pal = _ma.generate_art(name, info.get("race", ""), info.get("attr", ""),
+                                     info.get("cid", 0), info.get("star", 4))
+        MONSTER_TEMPLATES[name] = tmpl
+        MONSTER_PALETTES[name] = pal
+        _ART_GEN.add(name)
+        return True
+    except Exception:
+        return False
+
 def monster_sprite_big(name):
-    if name not in MONSTER_TEMPLATES:
+    if name not in MONSTER_TEMPLATES and not _ensure_art(name):
         name = "栗子球"
-    return build_monster_image(name)
+    surf = _BIG_CACHE.get(name)
+    if surf is None:
+        surf = build_monster_image(name)
+        _BIG_CACHE[name] = surf
+    return surf
 
 def monster_sprite_small(name):
-    big = build_monster_image(name)
-    return pygame.transform.smoothscale(big, (24, 24))
+    key = ("s", name)
+    surf = _BIG_CACHE.get(key)
+    if surf is None:
+        surf = pygame.transform.smoothscale(monster_sprite_big(name), (24, 24))
+        _BIG_CACHE[key] = surf
+    return surf
 
 # ============ 地图 Tile ============
 
