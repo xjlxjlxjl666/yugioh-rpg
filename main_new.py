@@ -14,6 +14,7 @@ import random
 import pygame
 
 import cards as cd
+import cardart
 import sprites
 import battle
 
@@ -158,7 +159,7 @@ class Game(object):
         self.steps_since_enc = 0
         self.menu_open = False
         self.menu_cur = 0
-        self.menu_items = ["查看卡组", "卡牌图鉴", "更新卡池", "保存进度", "关闭"]
+        self.menu_items = ["查看卡组", "卡牌图鉴", "更新卡池", "卡图开关", "保存进度", "关闭"]
 
     # ---------- 绘制 ----------
     def cam(self):
@@ -320,7 +321,12 @@ class Game(object):
         pygame.time.wait(220)
         self.flash = 0
         deck = cd.BOSS_DECK() if boss else cd.RIVAL_DECK()
-        result = battle.run_duel(self.logic, self.fonts, build_deck(self.data, boss), name, deck)
+        mine = build_deck(self.data, boss)
+        try:
+            cardart.prefetch([c.name for c in mine] + [c.name for c in deck], limit=80)
+        except Exception:
+            pass
+        result = battle.run_duel(self.logic, self.fonts, mine, name, deck)
         if result is None:
             self.running = False
             return
@@ -379,6 +385,10 @@ class Game(object):
                 y += 21
             # 右侧大图预览
             sel = stock[cur]
+            try:
+                cardart.prefetch([c.name for c in stock], limit=12)
+            except Exception:
+                pass
             try:
                 if sel.kind == "怪兽":
                     pic = sprites.monster_sprite_big(sel.name)
@@ -488,6 +498,10 @@ class Game(object):
             battle._text(self.logic, self.fonts[2], "%d/%d 第%d/%d页" % (idx + 1 if total else 0, total, page + 1, pages),
                          16, LOGIC_H - 16, (150, 158, 176))
             if total:
+                try:
+                    cardart.prefetch(pool[start:start + per] + [pool[idx]], limit=12)
+                except Exception:
+                    pass
                 sel = pool[idx]
                 info = cd.MON_INFO[sel]
                 try:
@@ -557,6 +571,9 @@ class Game(object):
                                 self.open_deck()
                             elif sel == "卡牌图鉴":
                                 self.open_codex()
+                            elif sel == "卡图开关":
+                                on = sprites.use_card_art(not sprites.CARD_ART)
+                                self.show_text("卡图已切换为：%s" % ("官方卡图" if on else "像素风"))
                             elif sel == "更新卡池":
                                 self.say("正在从百鸽(ygocdb.com)更新卡池……")
                                 self.present()
@@ -631,6 +648,10 @@ def main():
         game.say("首次启动，正在从网络下载卡池……")
         game.present()
         cd.sync(allow_network=True)
+    try:
+        cardart.prefetch([c.name for c in build_deck(game.data)], limit=60)
+    except Exception:
+        pass
     game.show_text("欢迎来到决斗之镇！方向键移动，到蓝顶房子前按回车进卡店，"
                    "红顶房子是旅馆，草地会遇到决斗者，城堡里是决斗王。")
     game.run()
