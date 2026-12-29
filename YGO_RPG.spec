@@ -6,6 +6,9 @@ _datas = [('data/card_ids.json', 'data')]
 _cache = 'data/card_cache.json'
 if os.path.exists(_cache):
     _datas.append((_cache, 'data'))
+# 预下载的经典卡图一并打包，首次运行即带图（其余按需联网补）
+if os.path.isdir('cache/cardimg'):
+    _datas.append(('cache/cardimg', 'cache/cardimg'))
 
 a = Analysis(
     ['main_new.py'],
