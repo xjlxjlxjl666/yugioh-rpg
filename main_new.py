@@ -158,7 +158,7 @@ class Game(object):
         self.steps_since_enc = 0
         self.menu_open = False
         self.menu_cur = 0
-        self.menu_items = ["查看卡组", "卡牌图鉴", "保存进度", "关闭"]
+        self.menu_items = ["查看卡组", "卡牌图鉴", "更新卡池", "保存进度", "关闭"]
 
     # ---------- 绘制 ----------
     def cam(self):
@@ -557,6 +557,12 @@ class Game(object):
                                 self.open_deck()
                             elif sel == "卡牌图鉴":
                                 self.open_codex()
+                            elif sel == "更新卡池":
+                                self.say("正在从百鸽(ygocdb.com)更新卡池……")
+                                self.present()
+                                n = cd.sync(allow_network=True)
+                                write_save(self.data)
+                                self.show_text("卡池已更新，共 %d 种怪兽。" % n)
                             elif sel == "保存进度":
                                 write_save(self.data)
                                 self.show_text("进度已保存。")
@@ -621,6 +627,10 @@ class Game(object):
 
 def main():
     game = Game()
+    if len(cd.MONSTER_LIST) < 100:
+        game.say("首次启动，正在从网络下载卡池……")
+        game.present()
+        cd.sync(allow_network=True)
     game.show_text("欢迎来到决斗之镇！方向键移动，到蓝顶房子前按回车进卡店，"
                    "红顶房子是旅馆，草地会遇到决斗者，城堡里是决斗王。")
     game.run()
