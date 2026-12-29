@@ -1,3 +1,14 @@
+---
+AIGC:
+    Label: "1"
+    ContentProducer: 001191440300708461136T1XGW3
+    ProduceID: 6f1cd492ee60e1ee7cd9c395567b8227_ebaeef30036911f29b6352540072b1e8
+    ReservedCode1: rgAG/ghGj+BFm2mr6azcrWeLENN32OXaTuFJzpJRnbAYP8PX+B/RUZ4WY+dUZu9yBbxv9IYRdFpxjqz68s+OdsEPA+OiblYqERHDQ3UPjRML2oXrNQ8uJOP0MwWqchcYYzFqOkppFqqZ0r5oyk5GMUg91yVJjqmaRI/rNpZFjKsVzZ0YgiWEjWJCn0U=
+    ContentPropagator: 001191440300708461136T1XGW3
+    PropagateID: 6f1cd492ee60e1ee7cd9c395567b8227_ebaeef30036911f29b6352540072b1e8
+    ReservedCode2: rgAG/ghGj+BFm2mr6azcrWeLENN32OXaTuFJzpJRnbAYP8PX+B/RUZ4WY+dUZu9yBbxv9IYRdFpxjqz68s+OdsEPA+OiblYqERHDQ3UPjRML2oXrNQ8uJOP0MwWqchcYYzFqOkppFqqZ0r5oyk5GMUg91yVJjqmaRI/rNpZFjKsVzZ0YgiWEjWJCn0U=
+---
+
 # 游戏王单机版 RPG（YGO RPG）
 
 GBA 像素画风的《游戏王》单机 RPG：地图探索 + 卡牌对战。战斗系统参考 Master Duel 的指令结构，界面保持绿宝石风格的像素表现。
@@ -97,3 +108,4 @@ python -m PyInstaller YGO_RPG.spec --noconfirm --clean
 本项目采用 [MIT 许可证](LICENSE)，可自由使用、修改和分发，保留版权声明即可。
 
 代码完全由 pygame 程序化绘制像素图形，未使用任何 Konami / 游戏王官方素材；卡牌名称、数值与描述来自百鸽公开 API 与官方数据库，《游戏王》相关名称与设定的权利归原作者及权利方所有。
+*（内容由AI生成，仅供参考）*
