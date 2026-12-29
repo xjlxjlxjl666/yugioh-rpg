@@ -1,10 +1,10 @@
-# -*- mode: python ; coding: utf-8 -*-
+﻿# -*- mode: python ; coding: utf-8 -*-
 
 a = Analysis(
     ['main_new.py'],
     pathex=[],
     binaries=[],
-    datas=[],
+    datas=[('data/cards.json', 'data')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -25,7 +25,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,
@@ -35,3 +35,4 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
 )
+
