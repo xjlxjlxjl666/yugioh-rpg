@@ -21,7 +21,7 @@ import sprites
 LOGIC_W, LOGIC_H = 480, 320
 SCALE = 2
 WIN_W, WIN_H = LOGIC_W * SCALE, LOGIC_H * SCALE
-MAX_FIELD = 3
+MAX_FIELD = 5
 LP_MAX = 8000
 
 # ---------- GBA 色板 ----------
@@ -61,7 +61,7 @@ RIVAL_INFO_Y = 24
 RIVAL_MON_Y = 44
 CARD_W, CARD_H = 52, 60
 SLOT_GAP = 12
-SLOT_X0 = (LOGIC_W - (CARD_W * 3 + SLOT_GAP * 2)) // 2
+SLOT_X0 = (LOGIC_W - (CARD_W * MAX_FIELD + SLOT_GAP * (MAX_FIELD - 1))) // 2
 MID_Y = 106
 MID_H = 80
 MSG_X, MSG_W = 6, 294
@@ -153,10 +153,15 @@ def _wait(ms, skippable=True):
 
 
 def _sprite_scaled(name, w, h):
+    """等比缩放：卡图是 3:4 的竖图，拉伸会压扁，这里按短边适配。"""
     key = (name, w, h)
     img = _SPR_CACHE.get(key)
     if img is None:
-        img = pygame.transform.scale(sprites.monster_sprite_big(name), (w, h))
+        src = sprites.monster_sprite_big(name)
+        sw, sh = src.get_size()
+        k = min(w / float(sw), h / float(sh))
+        nw, nh = max(1, int(sw * k)), max(1, int(sh * k))
+        img = pygame.transform.smoothscale(src, (nw, nh))
         _SPR_CACHE[key] = img
     return img
 
@@ -193,6 +198,20 @@ def _text(screen, surf_font, txt, x, y, color=C_WHITE, shadow=True, max_w=None):
     img = surf_font.render(txt, True, color)
     screen.blit(img, (x, y))
     return img.get_width()
+def _float_text(view, txt, x, y, color=C_RED):
+    """伤害/回复数字飘字：直接叠加在战斗画面上，居中显示。"""
+    try:
+        f0 = view.fonts[0]
+    except Exception:
+        return
+    img = f0.render(txt, True, color)
+    sh = f0.render(txt, True, (0, 0, 0))
+    px = int(x) - img.get_width() // 2
+    py = int(y)
+    view.screen.blit(sh, (px + 1, py + 1))
+    view.screen.blit(img, (px, py))
+
+
 def _wrap(txt, font, max_w):
     lines, cur = [], ""
     for ch in txt:
@@ -374,7 +393,8 @@ class DuelView(object):
                 s.fill(C_DEF_FRAME, (x + 3, y + 4, 9, 2))
                 s.fill(C_DEF_FRAME, (x + 3, y + 8, 6, 2))
             else:
-                s.blit(img, (x + 5 if not compact else x + 7, y + 4))
+                aw, ah = img.get_size()
+                s.blit(img, (x + (w - aw) // 2, y + 4 + max(0, (art_h - ah) // 2)))
         else:
             cx = x + w // 2
             cy = y + 4 + art_h // 2
@@ -511,270 +531,229 @@ class DuelView(object):
 
     # --- 卡详情（MD 式大卡）---
     def _draw_detail(self, card):
+        """全屏卡详情：左侧官方卡图原尺寸展开，右侧数值与描述"""
         s = self.screen
         f0, f1, f2 = self.fonts
         veil = pygame.Surface((LOGIC_W, LOGIC_H), pygame.SRCALPHA)
-        veil.fill((4, 6, 14, 200))
+        veil.fill((4, 6, 14, 228))
         s.blit(veil, (0, 0))
-        w, h = 250, 268
-        x, y = (LOGIC_W - w) // 2, (LOGIC_H - h) // 2
         fr = C_MON_FRAME if card.kind == "怪兽" else C_SPELL_FRAME
-        pygame.draw.polygon(s, (16, 22, 38), _chamfer(x, y, w, h, 8))
-        pygame.draw.polygon(s, fr, _chamfer(x, y, w, h, 8), 2)
-        img = _sprite_scaled(card.name, 96, 96) if card.kind == "怪兽" else None
+        # 外框
+        pygame.draw.polygon(s, (16, 22, 38), _chamfer(6, 6, LOGIC_W - 12, LOGIC_H - 12, 8))
+        pygame.draw.polygon(s, fr, _chamfer(6, 6, LOGIC_W - 12, LOGIC_H - 12, 8), 2)
+
+        # 左侧大卡图（3:4 原尺寸）
+        AW, AH = 210, 280
+        ax, ay = 16, 20
+        img = _sprite_scaled(card.name, AW, AH) if card.kind == "怪兽" else None
         if img is not None:
-            s.blit(img, (x + (w - 96) // 2, y + 8))
-            pygame.draw.rect(s, fr, (x + (w - 96) // 2, y + 8, 96, 96), 1)
+            aw, ah = img.get_size()
+            ax = 16 + (AW - aw) // 2
+            ay = 20 + (AH - ah) // 2
+            pygame.draw.rect(s, (0, 0, 0), (ax - 2, ay - 2, aw + 4, ah + 4))
+            s.blit(img, (ax, ay))
+            pygame.draw.rect(s, fr, (ax - 2, ay - 2, aw + 4, ah + 4), 1)
         else:
-            pygame.draw.rect(s, fr, (x + (w - 96) // 2, y + 8, 96, 96), 1)
-            cx, cy = x + w // 2, y + 56
-            pygame.draw.circle(s, fr, (cx, cy), 26, 2)
-            pygame.draw.line(s, fr, (cx - 14, cy), (cx + 14, cy), 2)
-            pygame.draw.line(s, fr, (cx, cy - 14), (cx, cy + 14), 2)
-        _text(s, f1, card.name, x + 10, y + 110, C_GOLD)
+            pygame.draw.rect(s, fr, (16, 20, AW, AH), 1)
+            cx, cy = 16 + AW // 2, 20 + AH // 2
+            pygame.draw.circle(s, fr, (cx, cy), 56, 3)
+            pygame.draw.line(s, fr, (cx - 30, cy), (cx + 30, cy), 3)
+            pygame.draw.line(s, fr, (cx, cy - 30), (cx, cy + 30), 3)
+
+        # 右侧信息
+        tx = 240
+        tw = LOGIC_W - tx - 18
+        _text(s, f1, card.name, tx, 20, C_GOLD, max_w=tw)
         if card.kind == "怪兽":
             _text(s, f2, "★%d  %s" % (card.star, "攻击表示" if card.mode == "atk" else "防御表示"),
-                  x + 10, y + 130, C_GREY)
-            _text(s, f1, "ATK %d" % card.atk, x + 10, y + 148, C_RED)
-            _text(s, f1, "DEF %d" % card.df, x + 130, y + 148, C_GREEN)
+                  tx, 42, C_GREY)
+            _text(s, f2, "%s / %s" % (card.race or "-", card.attr or "-"), tx, 58, C_GREY)
+            _text(s, f1, "ATK %d" % card.atk, tx, 80, C_RED)
+            _text(s, f1, "DEF %d" % card.df, tx, 98, C_GREEN)
+            _text(s, f2, "通常怪兽" if card.normal else "效果怪兽", tx, 122, C_GREY)
         else:
-            _text(s, f2, "[魔法] %s" % card.effect_text(), x + 10, y + 130, C_GREEN)
-        pygame.draw.line(s, C_FRAME_DARK, (x + 10, y + 172), (x + w - 10, y + 172), 1)
-        yy = y + 180
-        for ln in _wrap(card.desc, f2, w - 22)[:5]:
-            _text(s, f2, ln, x + 10, yy, C_WHITE)
-            yy += 14
-        _text(s, f2, "空格/回车 关闭", x + 10, y + h - 16, C_GREY)
+            _text(s, f2, "[魔法] %s" % card.effect_text(), tx, 48, C_GREEN)
+        pygame.draw.line(s, C_FRAME_DARK, (tx, 144), (tx + tw, 144), 1)
+        yy = 152
+        for ln in _wrap(card.desc, f2, tw)[:9]:
+            _text(s, f2, ln, tx, yy, C_WHITE)
+            yy += 15
+        _text(s, f2, "空格/回车 关闭", tx, LOGIC_H - 28, C_GOLD)
 
-
-# ---------- 动画 ----------
-def _float_text(view, txt, x, y, color=C_RED, frames=24, shake=(0, 0)):
-    f0 = view.fonts[0]
-    for i in range(frames):
-        view.draw()
-        img = f0.render(txt, True, color)
-        sh = f0.render(txt, True, (0, 0, 0))
-        px = x - img.get_width() // 2
-        py = y - i
-        view.screen.blit(sh, (px + 1, py + 1))
-        view.screen.blit(img, (px, py))
-        _present(view.screen, shake)
-        if _wait(20):
-            break
-
-
-def _particles(view, cx, cy, color, n=14, frames=12, spread=26):
-    s = view.screen
-    ps = []
-    for _ in range(n):
-        a = random.uniform(0, 6.283)
-        sp = random.uniform(0.4, 1.0) * spread / frames
-        ps.append([cx, cy, sp * __import__("math").cos(a), sp * __import__("math").sin(a)])
-    for _ in range(frames):
-        view.draw()
-        for p in ps:
-            p[0] += p[2]
-            p[1] += p[3]
-            p[3] += 0.15
-            s.fill(color, (int(p[0]), int(p[1]), 2, 2))
-        _present(s)
-        if _wait(22):
-            break
-
-
-def _turn_banner(view, text, color=C_GOLD):
-    f0 = view.fonts[0]
-    for f in range(9):
-        view.draw()
-        w = f0.size(text)[0]
-        x = LOGIC_W // 2 - w // 2
-        y = 120 - 6 * f if f < 5 else 96 + 6 * (f - 5)
-        pygame.draw.rect(view.screen, (8, 12, 24), (x - 20, y - 4, w + 40, 26))
-        pygame.draw.rect(view.screen, color, (x - 20, y - 4, w + 40, 26), 2)
-        _text(view.screen, f0, text, x, y, color)
-        _present(view.screen)
-        if _wait(18):
-            break
-    _wait(240)
-
-
-def _anim_summon(view, monster, is_player, slot):
-    """召唤：卡片从手牌区飞入卡槽 + 光柱 + 像素环"""
-    s = view.screen
-    base_y = PLR_MON_Y if is_player else RIVAL_MON_Y
-    tx = SLOT_X0 + slot * (CARD_W + SLOT_GAP)
-    sx, sy = LOGIC_W // 2 - CARD_W // 2, HAND_Y + 6
-    if not is_player:
-        sx, sy = LOGIC_W // 2 - CARD_W // 2, -CARD_H
-    frames = 12
-    for f in range(frames):
-        view.draw()
-        t = (f + 1) / float(frames)
-        cx = int(sx + (tx - sx) * t)
-        cy = int(sy + (base_y - sy) * (t * t))
-        glow = 4 + (f % 3) * 3
-        pygame.draw.rect(s, (250, 244, 190), (tx - glow, base_y - glow, CARD_W + glow * 2, CARD_H + glow * 2), 1)
-        view._card(monster, cx, cy, CARD_W, CARD_H, owner="p" if is_player else "r",
-                   mode=getattr(monster, "mode", "atk"))
-        _present(s)
-        if _wait(22):
-            break
-    for i in range(4):
-        view.draw()
-        pygame.draw.rect(s, (255, 255, 224), (tx - 6 + i * 3, base_y - 8 + i * 2, CARD_W + 12 - i * 6, CARD_H + 16 - i * 4), 1)
-        _present(s)
-        if _wait(26):
-            break
-    _particles(view, tx + CARD_W // 2, base_y + CARD_H // 2, (250, 240, 170), n=12, frames=8)
-
-
-def _anim_attack(view, atk_card, is_player, slot, tgt_slot, direct):
-    s = view.screen
-    src_y = PLR_MON_Y if is_player else RIVAL_MON_Y
-    sx = SLOT_X0 + slot * (CARD_W + SLOT_GAP)
-    tgt_y = RIVAL_MON_Y if is_player else PLR_MON_Y
-    tx = SLOT_X0 + (tgt_slot if tgt_slot is not None else 1) * (CARD_W + SLOT_GAP)
-    step = 26 if is_player else -26
-    for f in range(9):
-        view.draw()
-        off = int(step * (f / 8.0))
-        view._card(atk_card, sx, src_y + off, CARD_W, CARD_H, owner="p" if is_player else "r",
-                   mode="atk")
-        if f > 3:
-            for k in range(3):
-                pygame.draw.line(s, C_GOLD,
-                                 (sx + CARD_W // 2, src_y + off),
-                                 (sx + CARD_W // 2 + random.randint(-24, 24), src_y + off + step * 2), 1)
-        _present(s)
-        if _wait(18):
-            break
-    # 命中
-    hit_x = tx + CARD_W // 2 if tgt_slot is not None else LOGIC_W // 2
-    hit_y = tgt_y + CARD_H // 2 if tgt_slot is not None else (RIVAL_MON_Y if is_player else PLR_MON_Y) + 20
-    _particles(view, hit_x, hit_y, (255, 226, 120), n=18, frames=10, spread=34)
-    # 回位
-    for f in range(6):
-        view.draw()
-        off = int(step * (1 - f / 5.0))
-        view._card(atk_card, sx, src_y + off, CARD_W, CARD_H, owner="p" if is_player else "r",
-                   mode="atk")
-        _present(s)
-        if _wait(18):
-            break
-
-
-def _anim_spell(view, effect, amount, is_player):
-    s = view.screen
-    color = {"heal": C_GREEN, "damage": C_RED, "draw": C_BLUE}.get(effect, C_GOLD)
-    cy = (RIVAL_MON_Y if is_player else PLR_MON_Y) + CARD_H // 2
-    for f in range(12):
-        view.draw()
-        r = 10 + f * 9
-        if effect == "heal":
-            pygame.draw.circle(s, color, (LOGIC_W // 2, HP_Y + 7), r, 2)
-            pygame.draw.rect(s, color, (LOGIC_W // 2 - 2, HP_Y - 8, 4, 20))
-            pygame.draw.rect(s, color, (LOGIC_W // 2 - 10, HP_Y, 20, 4))
-        elif effect == "damage":
-            pygame.draw.circle(s, color, (LOGIC_W // 2, cy), r, 2)
-            for _ in range(6):
-                px, py = LOGIC_W // 2 + random.randint(-r, r), cy + random.randint(-r, r)
-                s.fill(color, (px, py, 3, 3))
-        else:
-            for i in range(6):
-                bx = LOGIC_W // 2 - 40 + i * 14
-                pygame.draw.rect(s, color, (bx, HAND_Y - f * 3, 6, 14))
-        _present(s)
-        if _wait(24):
-            break
-    if effect == "damage":
-        _shake_flash(view, is_player)
-    _particles(view, LOGIC_W // 2, cy, color, n=16, frames=10)
-
-
-def _shake_flash(view, is_player):
-    s = view.screen
-    for f in range(6):
-        view.draw()
-        if f % 2 == 0:
-            s.fill((180, 60, 60), (0, RIVAL_MON_Y if is_player else PLR_MON_Y, LOGIC_W, CARD_H),
-                   special_flags=pygame.BLEND_RGB_ADD)
-        _present(s, shake=(3 - f // 2, 0))
-        if _wait(30):
-            break
-
-
-# ---------- 交互 ----------
+# ---------- 交互 / 演出 ----------
 def _read_key_blocking(view, allow_space=False):
-    """阻塞取一个键；方向键与确认/取消由调用方解释。返回 (key, card_detail_request)"""
-    while True:
-        for ev in pygame.event.get():
-            if ev.type == pygame.QUIT:
-                raise _QuitGame()
-            if ev.type != pygame.KEYDOWN:
-                continue
-            if ev.key == pygame.K_SPACE and allow_space:
-                return "detail"
-            return ev.key
-        pygame.time.wait(12)
-
-
-def _menu(view, items, phase, hand_cursor=-1, hl_side=None):
-    """
-    菜单交互：返回动作序号(0-based)；None 表示取消/无动作；"detail" 表示查看手牌卡详情
-    """
-    view.items = items
-    view.phase = phase
-    view.cursor = 0
-    view.hand_cursor = hand_cursor
-    view.hl_side = hl_side
-    while True:
-        view.draw()
-        _present(view.screen)
-        key = _read_key_blocking(view, allow_space=hand_cursor >= 0)
-        if key == "detail":
-            if 0 <= hand_cursor < len(view.player.hand):
-                _show_detail(view, view.player.hand[hand_cursor])
-            continue
-        if key in (pygame.K_UP, pygame.K_w):
-            view.cursor = (view.cursor - 1) % len(items) if items else 0
-        elif key in (pygame.K_DOWN, pygame.K_s):
-            view.cursor = (view.cursor + 1) % len(items) if items else 0
-        elif key in (pygame.K_LEFT, pygame.K_a):
-            if hand_cursor >= 0 and view.player.hand:
-                hand_cursor = (hand_cursor - 1) % len(view.player.hand)
-                view.hand_cursor = hand_cursor
-        elif key in (pygame.K_RIGHT, pygame.K_d):
-            if hand_cursor >= 0 and view.player.hand:
-                hand_cursor = (hand_cursor + 1) % len(view.player.hand)
-                view.hand_cursor = hand_cursor
-        elif key in (pygame.K_RETURN, pygame.K_KP_ENTER):
-            if not items:
-                return None
-            if not items[view.cursor][1]:
-                view.msg_log.append("不能：%s" % (items[view.cursor][2] or "条件不足"))
-                continue
-            return view.cursor
-        elif key in (pygame.K_0, pygame.K_ESCAPE):
-            return None
-        elif pygame.K_1 <= key <= pygame.K_9:
-            n = key - pygame.K_0 - 1
-            if 0 <= n < len(items) and items[n][1]:
-                return n
-            if 0 <= n < len(items) and not items[n][1]:
-                view.msg_log.append("不能：%s" % (items[n][2] or "条件不足"))
-
-
-def _show_detail(view, card):
-    view.detail = card
-    view.draw()
-    _present(view.screen)
+    """阻塞读一个按键；allow_space 时空格返回 "detail"（看详情）。QUIT 抛 _QuitGame。"""
     while True:
         for ev in pygame.event.get():
             if ev.type == pygame.QUIT:
                 raise _QuitGame()
             if ev.type == pygame.KEYDOWN:
-                view.detail = None
+                if allow_space and ev.key == pygame.K_SPACE:
+                    return "detail"
+                return ev.key
+        pygame.time.wait(10)
+
+
+def _show_detail(view, card):
+    """整屏展示卡详情，任一键关闭。"""
+    view._draw_detail(card)
+    _present(view.screen)
+    while True:
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT:
+                raise _QuitGame()
+            if ev.type in (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN):
                 return
+        pygame.time.wait(12)
+
+
+def _slot_center(is_player, index):
+    x = SLOT_X0 + index * (CARD_W + SLOT_GAP)
+    y = PLR_MON_Y if is_player else RIVAL_MON_Y
+    return x + CARD_W // 2, y + CARD_H // 2
+
+
+def _shake_flash(view, on_player=True):
+    """受击反馈：红闪 + 画面抖动。"""
+    s = view.screen
+    ov = pygame.Surface((LOGIC_W, LOGIC_H))
+    ov.fill(C_RED)
+    ov.set_alpha(60)
+    s.blit(ov, (0, 0))
+    for i in range(5):
+        dx = 2 if i % 2 == 0 else -2
+        _present(s, (dx, 0))
+        pygame.time.wait(26)
+        if _pump():
+            break
+    _present(s)
+
+
+def _anim_summon(view, card, is_player, slot):
+    """召唤演出：目标卡槽金色扩散环。"""
+    try:
+        cx, cy = _slot_center(is_player, max(0, slot))
+    except Exception:
+        cx, cy = LOGIC_W // 2, PLR_MON_Y
+    for i in range(4):
+        view.draw()
+        pygame.draw.circle(view.screen, C_GOLD, (cx, cy), 8 + i * 9, 1)
+        _present(view.screen)
+        pygame.time.wait(38)
+    view.draw()
+    _present(view.screen)
+
+
+def _anim_spell(view, effect, amount, is_player):
+    """魔法演出：全屏色调闪烁（回复绿 / 伤害红 / 抽卡蓝）。"""
+    color = C_GREEN if effect == "heal" else (C_RED if effect == "damage" else C_BLUE)
+    for i in range(3):
+        view.draw()
+        ov = pygame.Surface((LOGIC_W, LOGIC_H))
+        ov.fill(color)
+        ov.set_alpha(40 + i * 20)
+        view.screen.blit(ov, (0, 0))
+        _present(view.screen)
+        pygame.time.wait(42)
+    view.draw()
+    _present(view.screen)
+
+
+def _anim_attack(view, card, is_player, slot, tgt_slot, direct):
+    """攻击演出：卡图朝目标滑动再回落。"""
+    x0 = SLOT_X0 + max(0, slot) * (CARD_W + SLOT_GAP)
+    y0 = PLR_MON_Y if is_player else RIVAL_MON_Y
+    if direct or tgt_slot is None:
+        tx, ty = LOGIC_W // 2, MID_Y + MID_H // 2 - CARD_H // 2
+    else:
+        tx = SLOT_X0 + tgt_slot * (CARD_W + SLOT_GAP)
+        ty = RIVAL_MON_Y if is_player else PLR_MON_Y
+    face_up = not getattr(card, "face_down", False)
+    for i in range(1, 5):
+        k = i / 4.0
+        view.draw()
+        view._card(card, int(x0 + (tx - x0) * k), int(y0 + (ty - y0) * k),
+                   CARD_W, CARD_H, selected=True, face_up=face_up)
+        _present(view.screen)
+        pygame.time.wait(32)
+    view.draw()
+    _present(view.screen)
+
+
+def _turn_banner(view, text, color=C_GOLD):
+    """回合 / 胜负横幅。"""
+    for _ in range(2):
+        view.draw()
+        s = view.screen
+        f0 = view.fonts[0]
+        img = f0.render(text, True, color)
+        bw = min(LOGIC_W - 40, img.get_width() + 36)
+        bx = (LOGIC_W - bw) // 2
+        by = MID_Y + 18
+        band = pygame.Surface((bw, 44))
+        band.fill((10, 16, 30))
+        band.set_alpha(215)
+        s.blit(band, (bx, by))
+        pygame.draw.rect(s, color, (bx, by, bw, 44), 1)
+        s.blit(img, ((LOGIC_W - img.get_width()) // 2, by + 22 - img.get_height() // 2))
+        _present(s)
+        pygame.time.wait(280)
+        _pump()
+
+
+def _menu(view, items, phase, hand_cursor=-1):
+    """指令菜单：上下/数字选择、回车确认、空格看详情、0/ESC 取消。返回索引或 None。"""
+    view.items = list(items)
+    view.phase = phase
+    view.hand_cursor = hand_cursor
+    n = len(view.items)
+    if n == 0:
+        return None
+    cur = 0
+    while True:
+        if not view.items[cur][1]:
+            for i in range(n):
+                if view.items[i][1]:
+                    cur = i
+                    break
+        view.cursor = cur
+        view.draw()
+        _present(view.screen)
+        key = _read_key_blocking(view, allow_space=True)
+        if key == "detail":
+            card = None
+            if 0 <= view.hand_cursor < len(view.player.hand):
+                card = view.player.hand[view.hand_cursor]
+            elif view.hl_side == "player" and 0 <= view.hl_index < len(view.player.field):
+                card = view.player.field[view.hl_index]
+            elif view.hl_side == "rival" and 0 <= view.hl_index < len(view.rival.field):
+                card = view.rival.field[view.hl_index]
+            if card is not None:
+                _show_detail(view, card)
+            continue
+        if key in (pygame.K_UP, pygame.K_w, pygame.K_LEFT, pygame.K_a):
+            cur = (cur - 1) % n
+        elif key in (pygame.K_DOWN, pygame.K_s, pygame.K_RIGHT, pygame.K_d):
+            cur = (cur + 1) % n
+        elif key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            if view.items[cur][1]:
+                view.cursor = -1
+                view.hand_cursor = -1
+                return cur
+            view.msg_log.append(view.items[cur][2] or "现在不能选择")
+            view.msg_log = view.msg_log[-3:]
+        elif key in (pygame.K_0, pygame.K_ESCAPE):
+            view.cursor = -1
+            view.hand_cursor = -1
+            return None
+        elif pygame.K_1 <= key <= pygame.K_9:
+            i = key - pygame.K_1
+            if 0 <= i < n:
+                cur = i
+                if view.items[i][1]:
+                    view.cursor = -1
+                    view.hand_cursor = -1
+                    return i
 
 
 def _pick_hand(view, kind, title):
