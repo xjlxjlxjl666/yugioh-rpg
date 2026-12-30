@@ -2,6 +2,14 @@
 import os
 
 _datas = [('data/card_ids.json', 'data')]
+# 魔法/陷阱的官方卡片 ID（按百鸽卡库卡名精确解析），卡面走官方卡图
+_st = 'data/spelltrap.json'
+if os.path.exists(_st):
+    _datas.append((_st, 'data'))
+# 官方卡图存在性探测结论（只含确认无图的 ID），卡池剔除的唯一依据
+_probe = 'data/art_missing.json'
+if os.path.exists(_probe):
+    _datas.append((_probe, 'data'))
 # 本地缓存存在时一并打包，保证离线也能用全量卡池；缺失则首次运行时联网拉取
 _cache = 'data/card_cache.json'
 if os.path.exists(_cache):

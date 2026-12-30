@@ -540,6 +540,70 @@ def spell_sprite_big(effect="draw"):
     return surf
 
 
+def build_trap_image(effect="negate_attack"):
+    """GBA 风陷阱卡面：暗红底 + 洋红卡框 + 效果图纹（与怪兽/魔法像素风一致）"""
+    s = pygame.Surface((96, 96), pygame.SRCALPHA)
+    bg = (58, 20, 38)
+    pygame.draw.rect(s, bg, (6, 6, 84, 84))
+    pygame.draw.rect(s, (206, 96, 150), (6, 6, 84, 84), 2)
+    cx, cy = 48, 48
+    hot = (250, 198, 108)
+    dim = (168, 74, 116)
+    for r, col in ((34, dim), (29, hot), (21, dim)):
+        pygame.draw.circle(s, col, (cx, cy), r, 2)
+    if effect in ("negate_attack", "no_battle_damage"):
+        pts = [(cx, cy - 24), (cx + 18, cy - 14), (cx + 14, cy + 12),
+               (cx, cy + 24), (cx - 14, cy + 12), (cx - 18, cy - 14)]
+        pygame.draw.polygon(s, (84, 132, 216), pts)
+        pygame.draw.polygon(s, (26, 44, 82), pts, 2)
+        if effect == "negate_attack":
+            pygame.draw.line(s, (252, 128, 120), (cx - 16, cy + 14), (cx + 16, cy - 14), 4)
+        else:
+            pygame.draw.line(s, (188, 228, 250), (cx - 11, cy + 3), (cx + 11, cy + 3), 3)
+            pygame.draw.line(s, (188, 228, 250), (cx - 8, cy - 8), (cx + 8, cy - 8), 2)
+    elif effect == "destroy_attacker":
+        pygame.draw.polygon(s, (232, 108, 92), [(cx, cy - 22), (cx + 16, cy - 6),
+                                               (cx + 8, cy + 20), (cx - 8, cy + 20), (cx - 16, cy - 6)])
+        pygame.draw.line(s, (26, 12, 20), (cx, cy - 20), (cx - 4, cy + 6), 3)
+        pygame.draw.line(s, (26, 12, 20), (cx - 4, cy + 6), (cx + 12, cy + 16), 3)
+    elif effect == "destroy_all_atk":
+        import math
+        for a in range(8):
+            ang = a * math.pi / 4
+            x1 = cx + int(10 * math.cos(ang)); y1 = cy + int(10 * math.sin(ang))
+            x2 = cx + int(26 * math.cos(ang)); y2 = cy + int(26 * math.sin(ang))
+            pygame.draw.line(s, hot, (x1, y1), (x2, y2), 3)
+        pygame.draw.circle(s, (252, 236, 180), (cx, cy), 9)
+        pygame.draw.circle(s, (232, 108, 92), (cx, cy), 9, 2)
+    elif effect == "reflect_damage":
+        pygame.draw.lines(s, hot, False, [(cx - 20, cy + 14), (cx - 20, cy - 10),
+                                          (cx + 14, cy - 10)], 3)
+        pygame.draw.polygon(s, hot, [(cx + 26, cy - 10), (cx + 14, cy - 18), (cx + 14, cy - 2)])
+        pygame.draw.arc(s, dim, (cx - 24, cy - 6, 48, 36), 0.4, 3.0, 2)
+    elif effect == "destroy_summon":
+        for i, r in enumerate((10, 16, 22)):
+            pygame.draw.circle(s, dim if i % 2 else (150, 96, 168), (cx, cy + 4), r, 2)
+        pygame.draw.polygon(s, (22, 10, 18), [(cx - 12, cy + 2), (cx, cy + 20), (cx + 12, cy + 2)])
+    else:  # draw
+        for i in range(3):
+            pygame.draw.rect(s, hot, (cx - 20 + i * 5, cy - 15 + i * 4, 22, 30), 2)
+        pygame.draw.rect(s, (250, 246, 214), (cx - 8, cy - 8, 6, 6))
+    _add_outline(s, (16, 8, 16), width=2)
+    _add_shading(s, (255, 236, 246), (10, 6, 14))
+    _add_ground_shadow(s)
+    return s
+
+
+def trap_sprite_big(effect="negate_attack"):
+    """陷阱像素图兜底（拿不到官方卡图时用）"""
+    key = ("trap", effect)
+    surf = _SPELL_CACHE.get(key)
+    if surf is None:
+        surf = build_trap_image(effect)
+        _SPELL_CACHE[key] = surf
+    return surf
+
+
 _BIG_CACHE = {}
 CARD_ART = True          # True：优先用官方卡图；False：用程序化像素图
 _ART_GEN = set()
@@ -567,19 +631,39 @@ def _ensure_art(name):
         return False
 
 def _card_art(name):
-    """取官方卡图（本地缓存命中才返回，未命中会在后台排队下载）。"""
+    """取官方卡图（怪兽/魔法/陷阱同一套机制：本地缓存命中即返回，未命中后台排队下载）。"""
     try:
         import cards as _cd
         import cardart as _ca
     except Exception:
         return None
-    info = _cd.MON_INFO.get(name)
-    if not info:
-        return None
-    cid = info.get("cid") or 0
+    try:
+        cid = _cd.cid_of(name)
+    except Exception:
+        info = _cd.MON_INFO.get(name) or {}
+        cid = info.get("cid") or 0
     if not cid:
         return None
     return _ca.get(cid)
+
+
+def art_by_id(cid):
+    """按官方卡片 ID 取卡图（本地缓存命中才返回，未命中会排队后台下载）。"""
+    try:
+        import cardart as _ca
+        cid = int(cid or 0)
+    except Exception:
+        return None
+    if not cid:
+        return None
+    return _ca.get(cid)
+
+
+def card_art(name):
+    """卡名 -> 官方卡图（仅官方图；取不到返回 None，由调用方回退像素图）。"""
+    if not CARD_ART:
+        return None
+    return _card_art(name)
 
 
 def use_card_art(on=True):
@@ -789,127 +873,212 @@ def _base_sheet():
     s.fill(MAGENTA)
     return s
 
-def _player_down(step, hair=(170, 60, 90), shirt=(36, 52, 118), pants=(52, 58, 88), skin=(240, 205, 165)):
-    """Q版（2头身大头）武藤游戏风角色·正面：三色尖刺发+大眼+小身体"""
-    s = _base_sheet()
-    hi = tuple(min(255, v + 40) for v in hair)
-    dark = tuple(max(0, v - 30) for v in shirt)
-    light = tuple(min(255, v + 40) for v in shirt)
-    gold = (255, 205, 70)
-    # —— 大脑袋（头高16px）——
-    _px(s, 11, 0, hi)                                   # 顶中尖
-    _rect(s, 10, 1, 4, 2, hi)
-    _px(s, 5, 2, gold); _rect(s, 10, 2, 4, 2, hi); _px(s, 18, 2, gold)
-    _rect(s, 4, 3, 3, 2, gold); _rect(s, 9, 3, 6, 2, hi); _rect(s, 17, 3, 3, 2, gold)
-    _rect(s, 3, 5, 5, 2, hair); _rect(s, 8, 4, 8, 4, hi); _rect(s, 16, 5, 5, 2, hair)
-    _rect(s, 2, 7, 8, 2, hair); _rect(s, 14, 7, 8, 2, hair)
-    _rect(s, 2, 9, 8, 2, hair); _rect(s, 14, 9, 8, 2, hair)
-    _px(s, 5, 8, hi); _px(s, 18, 8, hi)
-    # 额头缝与脸
-    _px(s, 11, 9, skin); _px(s, 12, 9, skin)
-    _rect(s, 4, 11, 16, 6, skin)                        # 圆脸
-    # 大眼（游戏王风，4x4 大眼 + 高光）
-    _rect(s, 7, 11, 4, 4, (245, 245, 250))
-    _rect(s, 8, 12, 2, 2, (25, 25, 35))
-    _px(s, 8, 12, (255, 255, 255))                  # 高光
-    _rect(s, 14, 11, 4, 4, (245, 245, 250))
-    _rect(s, 15, 12, 2, 2, (25, 25, 35))
-    _px(s, 15, 12, (255, 255, 255))                 # 高光
-    _rect(s, 7, 14, 4, 1, (120, 90, 70)); _rect(s, 14, 14, 4, 1, (120, 90, 70))
-    _rect(s, 11, 16, 2, 1, (150, 80, 80))               # 嘴
-    _rect(s, 5, 17, 14, 1, skin)
-    # 肩部碎发
-    _rect(s, 3, 15, 2, 3, hair); _rect(s, 19, 15, 2, 3, hair)
-    # —— 小身体 ——
-    _rect(s, 6, 18, 12, 2, skin)                        # 脖子
-    _rect(s, 5, 20, 14, 5, shirt)
-    _rect(s, 8, 21, 8, 2, light)                        # 领口
-    _rect(s, 10, 22, 4, 2, gold)                        # 领带/胸口
-    _rect(s, 5, 25, 14, 2, belt := (24, 24, 32)); _px(s, 11, 25, gold)
-    _rect(s, 6, 27, 12, 2, dark)                        # 下摆
-    _rect(s, 6, 29, 12, 3, pants)
-    # 腿与鞋（走路帧）
-    if step == 0:
-        _rect(s, 7, 29, 4, 3, pants); _rect(s, 13, 29, 4, 3, pants)
-        _rect(s, 6, 30, 5, 2, (58, 50, 60)); _rect(s, 13, 30, 5, 2, (58, 50, 60))
+# ================= 主角形象（v3 重绘：干净轮廓 + 明暗分层 + 服装细节） =================
+H_SKIN = (246, 209, 168)
+H_SKIN_D = (204, 156, 122)
+H_HAIR = (158, 54, 88)
+H_HAIR_D = (104, 30, 58)
+H_HAIR_H = (208, 96, 128)
+H_COAT = (46, 64, 134)
+H_COAT_D = (26, 38, 92)
+H_COAT_L = (82, 108, 180)
+H_SHIRT = (238, 240, 246)
+H_PANT = (46, 52, 80)
+H_PANT_D = (32, 36, 58)
+H_SHOE = (50, 42, 58)
+H_SHOE_L = (86, 76, 96)
+H_BELT = (28, 26, 36)
+H_GOLD = (255, 206, 92)
+H_INK = (24, 18, 32)
+
+
+def _hero_sheet():
+    return pygame.Surface((24, 32), pygame.SRCALPHA)
+
+
+def _hero_outline(surf):
+    """补 1px 深色描边：让主角在草地图上轮廓清晰、不糊成一团"""
+    w, h = surf.get_size()
+    src = surf.copy()
+    for y in range(h):
+        for x in range(w):
+            if src.get_at((x, y)).a > 0:
+                continue
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nx, ny = x + dx, y + dy
+                if 0 <= nx < w and 0 <= ny < h and src.get_at((nx, ny)).a > 0:
+                    surf.set_at((x, y), (H_INK[0], H_INK[1], H_INK[2], 255))
+                    break
+    return surf
+
+
+def _hero_hair(s, cx_shift=0):
+    """尖刺发：深色底 → 主色 → 高光，三段层次"""
+    # 后脑发团
+    _rect(s, 4 + cx_shift, 6, 16, 8, H_HAIR_D)
+    _rect(s, 3 + cx_shift, 10, 2, 5, H_HAIR_D)
+    _rect(s, 19 + cx_shift, 10, 2, 5, H_HAIR_D)
+    # 尖刺（深色描边层）
+    for (x, y, w, h) in ((10, 0, 4, 5), (6, 2, 3, 4), (15, 2, 3, 4), (3, 4, 3, 4), (18, 4, 3, 4)):
+        _rect(s, x + cx_shift, y, w, h, H_HAIR_D)
+    # 主色发块
+    _rect(s, 5 + cx_shift, 4, 14, 6, H_HAIR)
+    _rect(s, 4 + cx_shift, 7, 16, 3, H_HAIR)
+    # 顶部高光
+    _rect(s, 8 + cx_shift, 3, 5, 1, H_HAIR_H)
+    _rect(s, 6 + cx_shift, 4, 2, 2, H_HAIR_H)
+    _px(s, 14 + cx_shift, 4, H_HAIR_H)
+    # 金色发饰（游戏王元素，克制到 2px）
+    _px(s, 4 + cx_shift, 8, H_GOLD)
+    _px(s, 19 + cx_shift, 8, H_GOLD)
+
+
+def _hero_body(s, step, back=False):
+    """身体：外套 + 内衬 + 腰带 + 长裤 + 皮鞋；走路帧手臂与腿交替"""
+    # 脖子
+    _rect(s, 10, 15, 4, 2, H_SKIN_D)
+    # 外套主体
+    _rect(s, 5, 17, 14, 7, H_COAT)
+    _rect(s, 5, 17, 14, 2, H_COAT_L)                 # 肩线高光
+    _rect(s, 4, 18, 1, 5, H_COAT_D)                  # 左侧暗部
+    _rect(s, 19, 18, 1, 5, H_COAT_D)                 # 右侧暗部
+    if not back:
+        # 前襟：白色内衬 + 领口
+        _rect(s, 9, 17, 2, 3, H_COAT_L)
+        _rect(s, 13, 17, 2, 3, H_COAT_L)
+        _rect(s, 11, 18, 2, 4, H_SHIRT)
+        _rect(s, 11, 18, 2, 1, (206, 210, 220))
     else:
-        _rect(s, 5, 29, 4, 3, pants); _rect(s, 15, 29, 4, 3, pants)
-        _rect(s, 4, 30, 5, 2, (70, 62, 72)); _rect(s, 15, 30, 5, 2, (58, 50, 60))
-        _px(s, 9, 28, (80, 80, 90))
+        # 背面：中缝 + 后领
+        _rect(s, 11, 17, 2, 7, H_COAT_D)
+        _rect(s, 9, 17, 6, 1, H_COAT_D)
+    # 手臂（走路摆幅）
+    off = 0 if step == 0 else 1
+    _rect(s, 3, 18 - off, 2, 5, H_COAT_D)
+    _rect(s, 19, 18 + off // 1, 2, 5, H_COAT_D)
+    _px(s, 3, 23 - off, H_SKIN)                      # 左手
+    _px(s, 20, 23 + (0 if step == 0 else 0), H_SKIN)  # 右手
+    # 腰带
+    _rect(s, 5, 24, 14, 2, H_BELT)
+    _rect(s, 11, 24, 2, 2, H_GOLD)
+    # 下摆与长裤
+    _rect(s, 6, 26, 12, 2, H_COAT_D)
+    # 腿与鞋
+    if step == 0:
+        _rect(s, 7, 28, 4, 3, H_PANT)
+        _rect(s, 13, 28, 4, 3, H_PANT)
+        _rect(s, 6, 30, 5, 2, H_SHOE)
+        _rect(s, 13, 30, 5, 2, H_SHOE)
+        _rect(s, 6, 30, 5, 1, H_SHOE_L)
+        _rect(s, 13, 30, 5, 1, H_SHOE_L)
+    else:
+        _rect(s, 5, 28, 4, 3, H_PANT)
+        _rect(s, 15, 28, 4, 3, H_PANT)
+        _rect(s, 4, 30, 5, 2, H_SHOE)
+        _rect(s, 15, 30, 5, 2, H_SHOE)
+        _rect(s, 4, 30, 5, 1, H_SHOE_L)
+        _rect(s, 15, 30, 5, 1, H_SHOE_L)
+        _px(s, 9, 27, H_PANT_D)
     return s
 
-def _player_up(step, hair=(170, 60, 90), shirt=(36, 52, 118), pants=(52, 58, 88), skin=(240, 205, 165)):
-    """Q版武藤游戏风角色·背面：大头背影+小身体"""
-    s = _base_sheet()
-    hi = tuple(min(255, v + 40) for v in hair)
-    dark = tuple(max(0, v - 30) for v in shirt)
-    gold = (255, 205, 70)
-    # —— 大脑袋背影（头发全覆盖）——
-    _px(s, 11, 0, hi)
-    _rect(s, 10, 1, 4, 2, hi)
-    _px(s, 5, 2, gold); _rect(s, 10, 2, 4, 2, hi); _px(s, 18, 2, gold)
-    _rect(s, 4, 3, 3, 2, gold); _rect(s, 9, 3, 6, 2, hi); _rect(s, 17, 3, 3, 2, gold)
-    _rect(s, 3, 5, 5, 2, hair); _rect(s, 8, 4, 8, 4, hi); _rect(s, 16, 5, 5, 2, hair)
-    _rect(s, 2, 7, 8, 2, hair); _rect(s, 14, 7, 8, 2, hair)
-    _rect(s, 2, 9, 8, 2, hair); _rect(s, 14, 9, 8, 2, hair)
-    _rect(s, 4, 11, 16, 6, hair)                        # 后脑勺
-    _rect(s, 5, 15, 14, 3, hair)
-    _rect(s, 3, 13, 2, 5, hair); _rect(s, 19, 13, 2, 5, hair)   # 两肩翘发
-    _px(s, 10, 13, (130, 145, 170)); _px(s, 14, 13, (130, 145, 170))  # 后脑高光
-    # —— 小身体（背）——
-    _rect(s, 6, 18, 12, 2, skin)
-    _rect(s, 5, 20, 14, 5, shirt)
-    _rect(s, 8, 21, 8, 2, dark)                         # 背部领口阴影
-    _rect(s, 5, 25, 14, 2, (24, 24, 32))
-    _rect(s, 6, 27, 12, 2, dark)
-    _rect(s, 6, 29, 12, 3, pants)
-    if step == 0:
-        _rect(s, 7, 29, 4, 3, pants); _rect(s, 13, 29, 4, 3, pants)
-        _rect(s, 6, 30, 5, 2, (58, 50, 60)); _rect(s, 13, 30, 5, 2, (58, 50, 60))
-    else:
-        _rect(s, 5, 29, 4, 3, pants); _rect(s, 15, 29, 4, 3, pants)
-        _rect(s, 4, 30, 5, 2, (70, 62, 72)); _rect(s, 15, 30, 5, 2, (58, 50, 60))
-        _px(s, 9, 28, (80, 80, 90))
-    return s
 
-def _player_side(step, hair=(170, 60, 90), shirt=(36, 52, 118), pants=(52, 58, 88), skin=(240, 205, 165)):
-    """Q版武藤游戏风角色·侧面：大头圆形+单侧4x4大眼+薄身体"""
-    s = _base_sheet()
-    hi = tuple(min(255, v + 40) for v in hair)
-    dark = tuple(max(0, v - 30) for v in shirt)
-    gold = (255, 205, 70)
-    # —— 大脑袋侧面（前发朝右，后脑勺朝左）——
-    _px(s, 14, 0, hi)
-    _rect(s, 13, 1, 4, 2, hi)
-    _px(s, 6, 2, gold); _rect(s, 12, 2, 5, 2, hi)
-    _rect(s, 5, 3, 5, 2, gold); _rect(s, 11, 3, 7, 2, hi)
-    _rect(s, 4, 5, 8, 3, hair); _rect(s, 9, 4, 9, 5, hi)
-    _rect(s, 3, 8, 11, 6, hair)                         # 后脑垂发（加宽至脸前）
-    _rect(s, 14, 9, 5, 1, skin)                         # 额头
-    _rect(s, 14, 10, 7, 8, skin)                        # 侧脸 x14-20（加宽圆润）
-    _rect(s, 3, 14, 11, 4, hair)                        # 后脑下段（填补镂空）
-    _rect(s, 16, 11, 4, 4, (245, 245, 250))             # 单侧4x4大眼
-    _rect(s, 17, 12, 2, 2, (25, 25, 35))
-    _px(s, 17, 12, (255, 255, 255))                     # 高光
-    _rect(s, 16, 14, 4, 1, (120, 90, 70))
-    _rect(s, 18, 17, 2, 1, (150, 80, 80))               # 嘴
-    _rect(s, 15, 18, 6, 1, skin)                        # 下巴
-    _rect(s, 4, 17, 9, 4, hair)                         # 肩后长发（加宽）
-    # —— 小身体（侧）——
-    _rect(s, 12, 19, 5, 2, skin)                        # 脖子
-    _rect(s, 11, 21, 8, 5, shirt)
-    _rect(s, 13, 22, 3, 2, dark)
-    _rect(s, 12, 26, 7, 2, (24, 24, 32)); _px(s, 13, 26, gold)
-    _rect(s, 12, 28, 6, 2, dark)
-    _rect(s, 11, 30, 8, 2, pants)
+def _player_down(step, hair=H_HAIR, shirt=H_COAT, pants=H_PANT, skin=H_SKIN):
+    """主角·正面：尖刺发 + 大眼睛 + 外套内衬腰带，Q 版但轮廓干净"""
+    s = _hero_sheet()
+    _hero_hair(s)
+    # 脸（含下颌阴影）
+    _rect(s, 6, 9, 12, 7, H_SKIN)
+    _rect(s, 6, 13, 2, 3, H_SKIN_D)
+    _rect(s, 16, 13, 2, 3, H_SKIN_D)
+    _rect(s, 8, 15, 8, 1, H_SKIN)
+    _px(s, 5, 11, H_SKIN); _px(s, 5, 12, H_SKIN_D)
+    _px(s, 18, 11, H_SKIN); _px(s, 18, 12, H_SKIN_D)
+    # 眉毛
+    _rect(s, 7, 10, 3, 1, H_HAIR_D)
+    _rect(s, 14, 10, 3, 1, H_HAIR_D)
+    # 眼睛（白眼球 + 深蓝瞳孔 + 高光）
+    _rect(s, 7, 11, 4, 3, (246, 246, 250))
+    _rect(s, 8, 12, 2, 2, (34, 46, 92))
+    _px(s, 9, 12, (255, 255, 255))
+    _rect(s, 13, 11, 4, 3, (246, 246, 250))
+    _rect(s, 14, 12, 2, 2, (34, 46, 92))
+    _px(s, 15, 12, (255, 255, 255))
+    # 鼻子与嘴
+    _px(s, 11, 13, H_SKIN_D)
+    _rect(s, 10, 14, 3, 1, (188, 96, 96))
+    s = _hero_body(s, step, back=False)
+    return _hero_outline(s)
+
+
+def _player_up(step, hair=H_HAIR, shirt=H_COAT, pants=H_PANT, skin=H_SKIN):
+    """主角·背面：整头尖刺发 + 外套背缝"""
+    s = _hero_sheet()
+    _hero_hair(s)
+    _rect(s, 5, 9, 14, 6, H_HAIR)                    # 后脑发
+    _rect(s, 6, 13, 12, 3, H_HAIR)
+    _rect(s, 4, 12, 2, 5, H_HAIR_D)                  # 两侧翘发
+    _rect(s, 18, 12, 2, 5, H_HAIR_D)
+    _rect(s, 9, 9, 6, 1, H_HAIR_H)                   # 后脑高光
+    _px(s, 7, 11, H_HAIR_H); _px(s, 16, 12, H_HAIR_H)
+    s = _hero_body(s, step, back=True)
+    return _hero_outline(s)
+
+
+def _player_side(step, hair=H_HAIR, shirt=H_COAT, pants=H_PANT, skin=H_SKIN):
+    """主角·侧面（朝右）：后脑发块贴近头部，侧脸占满右半，单眼清晰"""
+    s = _hero_sheet()
+    # 头发：后脑发块为主，头顶覆盖后 2/3，前额只留一撮刘海
+    _rect(s, 2, 5, 8, 10, H_HAIR)                    # 后脑发块
+    _rect(s, 3, 4, 11, 4, H_HAIR)                    # 头顶
+    _rect(s, 1, 8, 2, 6, H_HAIR)                     # 后侧翘发
+    _rect(s, 5, 1, 5, 3, H_HAIR)                     # 顶刺
+    _rect(s, 10, 2, 3, 2, H_HAIR)
+    _rect(s, 4, 5, 5, 1, H_HAIR_H)                   # 顶部高光
+    _px(s, 11, 5, H_HAIR_H)
+    _rect(s, 3, 13, 7, 2, H_HAIR_D)                  # 发梢暗部
+    _px(s, 5, 8, H_GOLD)                             # 金色发饰
+    # 侧脸：x10..21
+    _rect(s, 10, 8, 12, 9, H_SKIN)
+    _rect(s, 10, 8, 2, 5, H_HAIR)                    # 鬓角
+    _rect(s, 18, 7, 3, 2, H_HAIR)                    # 额前刘海（贴近脸前缘）
+    _rect(s, 18, 14, 4, 3, H_SKIN_D)                 # 下颌阴影
+    _px(s, 21, 11, H_SKIN_D)                         # 鼻尖
+    _px(s, 20, 16, H_SKIN)                           # 下巴
+    # 单眼 + 眉
+    _rect(s, 15, 10, 4, 3, (246, 246, 250))
+    _rect(s, 16, 11, 2, 2, (34, 46, 92))
+    _px(s, 17, 11, (255, 255, 255))
+    _rect(s, 14, 9, 4, 1, H_HAIR_D)
+    _rect(s, 18, 15, 2, 1, (188, 96, 96))            # 嘴
+    # 身体（侧身略窄）
+    _rect(s, 11, 16, 5, 2, H_SKIN_D)                 # 脖子
+    _rect(s, 9, 17, 11, 7, H_COAT)
+    _rect(s, 9, 17, 11, 2, H_COAT_L)
+    _rect(s, 9, 17, 1, 7, H_COAT_D)
+    _rect(s, 13, 18, 2, 4, H_SHIRT)                  # 前襟
+    off = 0 if step == 0 else 1
+    _rect(s, 9 - off, 19, 2, 5, H_COAT_D)            # 手臂
+    _px(s, 9 - off, 24, H_SKIN)
+    _rect(s, 9, 24, 11, 2, H_BELT)
+    _rect(s, 13, 24, 2, 2, H_GOLD)
+    _rect(s, 10, 26, 9, 2, H_COAT_D)
     if step == 0:
-        _rect(s, 12, 30, 3, 2, pants); _rect(s, 16, 30, 2, 2, pants)
-        _rect(s, 11, 31, 3, 1, (58, 50, 60)); _rect(s, 16, 31, 2, 1, (58, 50, 60))
+        _rect(s, 11, 28, 3, 3, H_PANT)
+        _rect(s, 16, 28, 3, 3, H_PANT)
+        _rect(s, 10, 30, 4, 2, H_SHOE)
+        _rect(s, 16, 30, 4, 2, H_SHOE)
+        _rect(s, 10, 30, 4, 1, H_SHOE_L)
+        _rect(s, 16, 30, 4, 1, H_SHOE_L)
     else:
-        _rect(s, 10, 30, 3, 2, pants); _rect(s, 16, 30, 3, 2, pants)
-        _rect(s, 9, 31, 3, 1, (70, 62, 72)); _rect(s, 16, 31, 3, 1, (58, 50, 60))
-        _px(s, 14, 29, (80, 80, 90))
-    return s
+        _rect(s, 9, 28, 4, 3, H_PANT)
+        _rect(s, 16, 28, 4, 3, H_PANT)
+        _rect(s, 8, 30, 4, 2, H_SHOE)
+        _rect(s, 16, 30, 5, 2, H_SHOE)
+        _rect(s, 8, 30, 4, 1, H_SHOE_L)
+        _rect(s, 16, 30, 5, 1, H_SHOE_L)
+        _px(s, 14, 27, H_PANT_D)
+    return _hero_outline(s)
+
 
 def build_player_frames():
     right = [_player_side(0), _player_side(1)]

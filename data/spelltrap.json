@@ -1,0 +1,155 @@
+{
+ "built_at": "2026-12-30 10:22:10",
+ "source": "https://ygocdb.com/api/v0/cards.zip",
+ "note": "按官方中文卡名精确匹配得到的魔法/陷阱官方卡片 ID，用于卡面官方卡图（cdn.233.momobako.com/ygopro/pics/{id}.jpg）",
+ "counts": {
+  "spells": 17,
+  "traps": 7
+ },
+ "cards": {
+  "强欲之壶": {
+   "cid": 55144522,
+   "kind": "魔法",
+   "types": "[魔法]",
+   "official_name": "强欲之壶"
+  },
+  "天使的施舍": {
+   "cid": 79571449,
+   "kind": "魔法",
+   "types": "[魔法]",
+   "official_name": "天使的施舍"
+  },
+  "暗之诱惑": {
+   "cid": 1475311,
+   "kind": "魔法",
+   "types": "[魔法]",
+   "official_name": "暗之诱惑"
+  },
+  "贪欲之壶": {
+   "cid": 67169062,
+   "kind": "魔法",
+   "types": "[魔法]",
+   "official_name": "贪欲之壶"
+  },
+  "成金哥布林": {
+   "cid": 70368879,
+   "kind": "魔法",
+   "types": "[魔法]",
+   "official_name": "成金哥布林"
+  },
+  "治疗之神 迪安·凯特": {
+   "cid": 84257639,
+   "kind": "魔法",
+   "types": "[魔法]",
+   "official_name": "治疗之神 迪安·凯特"
+  },
+  "天使的鲜血": {
+   "cid": 47852924,
+   "kind": "魔法",
+   "types": "[魔法]",
+   "official_name": "天使的鲜血"
+  },
+  "魔族的咖喱": {
+   "cid": 58074572,
+   "kind": "魔法",
+   "types": "[魔法]",
+   "official_name": "魔族的咖喱"
+  },
+  "火球": {
+   "cid": 46130346,
+   "kind": "魔法",
+   "types": "[魔法]",
+   "official_name": "火球"
+  },
+  "火刑": {
+   "cid": 73134081,
+   "kind": "魔法",
+   "types": "[魔法]",
+   "official_name": "火刑"
+  },
+  "雷鸣": {
+   "cid": 56260110,
+   "kind": "魔法",
+   "types": "[魔法]",
+   "official_name": "雷鸣"
+  },
+  "死亡流星": {
+   "cid": 33767325,
+   "kind": "魔法",
+   "types": "[魔法]",
+   "official_name": "死亡流星"
+  },
+  "黑洞": {
+   "cid": 53129443,
+   "kind": "魔法",
+   "types": "[魔法]",
+   "official_name": "黑洞"
+  },
+  "雷击": {
+   "cid": 12580477,
+   "kind": "魔法",
+   "types": "[魔法]",
+   "official_name": "雷击"
+  },
+  "恶魔之斧": {
+   "cid": 40619825,
+   "kind": "魔法",
+   "types": "[魔法|装备]",
+   "official_name": "恶魔之斧"
+  },
+  "巨大化": {
+   "cid": 22046459,
+   "kind": "魔法",
+   "types": "[魔法|装备]",
+   "official_name": "巨大化"
+  },
+  "魔导师之力": {
+   "cid": 83746708,
+   "kind": "魔法",
+   "types": "[魔法|装备]",
+   "official_name": "魔导师之力"
+  },
+  "攻击无力化": {
+   "cid": 14315573,
+   "kind": "陷阱",
+   "types": "[陷阱|反击]",
+   "official_name": "攻击无力化"
+  },
+  "炸裂装甲": {
+   "cid": 56120475,
+   "kind": "陷阱",
+   "types": "[陷阱]",
+   "official_name": "炸裂装甲"
+  },
+  "神圣防护罩 -反射镜力-": {
+   "cid": 44095762,
+   "kind": "陷阱",
+   "types": "[陷阱]",
+   "official_name": "神圣防护罩 -反射镜力-"
+  },
+  "魔法筒": {
+   "cid": 62279055,
+   "kind": "陷阱",
+   "types": "[陷阱]",
+   "official_name": "魔法筒"
+  },
+  "和睦的使者": {
+   "cid": 12607053,
+   "kind": "陷阱",
+   "types": "[陷阱]",
+   "official_name": "和睦的使者"
+  },
+  "落穴": {
+   "cid": 4206964,
+   "kind": "陷阱",
+   "types": "[陷阱]",
+   "official_name": "落穴"
+  },
+  "强欲之瓶": {
+   "cid": 83968380,
+   "kind": "陷阱",
+   "types": "[陷阱]",
+   "official_name": "强欲之瓶"
+  }
+ }
+}

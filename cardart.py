@@ -159,10 +159,12 @@ def prefetch(card_names, limit=60):
     """预取一批卡名的卡图。"""
     n = 0
     for name in card_names:
-        info = cards.MON_INFO.get(name)
-        if not info:
-            continue
-        cid = info.get("cid") or 0
+        cid = 0
+        try:
+            cid = cards.cid_of(name)
+        except Exception:
+            info = cards.MON_INFO.get(name) or {}
+            cid = info.get("cid") or 0
         if cid:
             request(cid)
             n += 1

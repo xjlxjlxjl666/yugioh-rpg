@@ -87,14 +87,104 @@ NPCS = [
 ]
 
 # 常驻在售基础卡（其余货架每次进店从全卡池刷新）
-MAX_DECK = 60
+MAX_DECK = 60        # 卡组张数上限
+MAX_SAME = 3         # 同名卡上限
+POOL_REPAIR_V = 2    # 卡池判据修复版本（2 = 改为「官方卡图源是否存在」后，回填曾被误删的卡）
 
-SHOP_BASE = ["强欲之壶", "治疗之神 迪安·凯特", "火球", "黑洞", "天使的施舍"]
+SHOP_BASE = ["强欲之壶", "治疗之神 迪安·凯特", "火球", "黑洞", "天使的施舍",
+             "攻击无力化", "炸裂装甲"]
 
 
 def save_path():
     base = os.path.dirname(os.path.abspath(sys.argv[0] if getattr(sys, "frozen", False) else __file__))
     return os.path.join(base, "save.json")
+
+
+def _known(name):
+    return name in cd.MON_INFO or name in cd.SPELLS or name in cd.TRAPS
+
+
+def _counts(names):
+    out = {}
+    for n in names:
+        out[n] = out.get(n, 0) + 1
+    return out
+
+
+def _card_sort_key(name):
+    """卡组/卡仓排序：星级高的在前，其次攻击力，最后按名字"""
+    c = cd.Card(name)
+    if c.kind == "怪兽":
+        return (-c.star, -c.atk, name)
+    return (-1, -1, name)
+
+
+def _cap_deck(names):
+    """卡组校验：只保留已知卡，同名最多 3 张，总数最多 60 张（保序）"""
+    out, seen = [], {}
+    for n in names:
+        if not _known(n):
+            continue
+        if seen.get(n, 0) >= MAX_SAME:
+            continue
+        if len(out) >= MAX_DECK:
+            break
+        seen[n] = seen.get(n, 0) + 1
+        out.append(n)
+    return out
+
+
+def _sanitize(data):
+    """存档整理：补齐 deck（当前卡组）与 collection（卡仓），兼容旧档的 extra 字段"""
+    extra = [n for n in (data.get("extra") or []) if _known(n)]
+    deck = [n for n in (data.get("deck") or []) if _known(n)]
+    col = [n for n in (data.get("collection") or []) if _known(n)]
+    starter = [c.name for c in cd.STARTER_DECK()]
+    if not deck:
+        deck = starter + extra
+    if not col:
+        col = starter + extra
+    # 卡仓至少包含卡组里的卡，避免出现「卡组有卡但仓库没有」的错位
+    have = _counts(col)
+    need = _counts(deck)
+    for n, k in need.items():
+        if have.get(n, 0) < k:
+            col.extend([n] * (k - have.get(n, 0)))
+    data["extra"] = extra
+    data["deck"] = _cap_deck(deck)
+    data["collection"] = col
+    return _repair_lost_cards(data)
+
+
+def _repair_lost_cards(data):
+    """一次性修复：上一版卡池把「本地未缓存官方卡图」的卡当成无图卡删掉了，
+    玩家存档里的卡组/卡仓因此被清掉了一部分。卡池恢复后：
+      · 卡仓补齐标准卡（同一张卡至少 1 张，保证这些卡重新可用）；
+      · 卡组若被削到 30 张以下（明显不是玩家自己组的），补回标准卡到 40 张。
+    玩家自己组的正常卡组不动。"""
+    if int(data.get("pool_v") or 1) >= POOL_REPAIR_V:
+        return data
+    starter = [c.name for c in cd.STARTER_DECK() if _known(c.name)]
+    deck = [n for n in (data.get("deck") or []) if _known(n)]
+    col = [n for n in (data.get("collection") or []) if _known(n)]
+    dc, cc = _counts(deck), _counts(col)
+    if len(deck) < 30:
+        for n in starter:
+            if len(deck) >= 40:
+                break
+            if dc.get(n, 0) >= MAX_SAME:
+                continue
+            deck.append(n)
+            dc[n] = dc.get(n, 0) + 1
+    for n in starter:
+        need = max(1, dc.get(n, 0))
+        while cc.get(n, 0) < need:
+            col.append(n)
+            cc[n] = cc.get(n, 0) + 1
+    data["deck"] = _cap_deck(deck)
+    data["collection"] = col
+    data["pool_v"] = POOL_REPAIR_V
+    return data
 
 
 def load_save():
@@ -108,10 +198,10 @@ def load_save():
             d.setdefault("wins", 0)
             d.setdefault("coins", 300)
             d.setdefault("extra", [])
-            return d
+            return _sanitize(d)
         except Exception:
             pass
-    return {"x": 20, "y": 8, "wins": 0, "coins": 300, "extra": []}
+    return _sanitize({"x": 20, "y": 8, "wins": 0, "coins": 300, "extra": []})
 
 
 def write_save(data):
@@ -123,17 +213,50 @@ def write_save(data):
         return False
 
 
+def why_cannot_add(data, name):
+    """返回不能加入卡组的原因；可以加入时返回空串"""
+    deck = data.get("deck") or []
+    if not _known(name):
+        return "未知卡片"
+    if len(deck) >= MAX_DECK:
+        return "卡组已满 %d 张" % MAX_DECK
+    if _counts(deck).get(name, 0) >= MAX_SAME:
+        return "同名卡已达 %d 张" % MAX_SAME
+    return ""
+
+
+def try_add_to_deck(data, name):
+    """把一张卡加入卡组（受上限与同名限制），成功返回 True"""
+    if why_cannot_add(data, name):
+        return False
+    data.setdefault("deck", []).append(name)
+    return True
+
+
+def try_remove_from_deck(data, name):
+    """从卡组移除一张同名卡，成功返回 True"""
+    deck = data.setdefault("deck", [])
+    if name in deck:
+        deck.remove(name)
+        return True
+    return False
+
+
 def build_deck(data, boss=False):
-    if boss:
-        d = cd.BOSS_DECK()
-    else:
-        d = cd.STARTER_DECK()
-    for name in data.get("extra", []):
+    """按当前卡组构造牌堆；存档异常时退回初始卡组。
+    注意：卡组编辑必须对所有对决生效（含城堡 BOSS 战），否则玩家改了卡组却打不出来。"""
+    names = data.get("deck")
+    if not names:
+        names = [c.name for c in cd.STARTER_DECK()] + list(data.get("extra", []))
+    out = []
+    for name in names:
         try:
-            d.append(cd.Card(name))
+            out.append(cd.Card(name))
         except KeyError:
             pass
-    return d
+    if not out:
+        out = cd.STARTER_DECK()
+    return out
 
 
 class Game(object):
@@ -159,7 +282,7 @@ class Game(object):
         self.steps_since_enc = 0
         self.menu_open = False
         self.menu_cur = 0
-        self.menu_items = ["查看卡组", "卡牌图鉴", "更新卡池", "卡图开关", "保存进度", "关闭"]
+        self.menu_items = ["卡组编辑", "卡牌图鉴", "更新卡池", "卡图开关", "保存进度", "关闭"]
 
     # ---------- 绘制 ----------
     def cam(self):
@@ -237,7 +360,8 @@ class Game(object):
         veil = pygame.Surface((LOGIC_W, LOGIC_H), pygame.SRCALPHA)
         veil.fill((4, 6, 14, 170))
         s.blit(veil, (0, 0))
-        w, h = 220, 150
+        w = 220
+        h = 44 + len(self.menu_items) * 24 + 10     # 面板高度随条目自适应，条目不会被挤出边框
         x, y = (LOGIC_W - w) // 2, (LOGIC_H - h) // 2
         pygame.draw.polygon(s, C_DARK, battle._chamfer(x, y, w, h, 6))
         pygame.draw.polygon(s, C_GOLD, battle._chamfer(x, y, w, h, 6), 2)
@@ -330,6 +454,10 @@ class Game(object):
         if result is None:
             self.running = False
             return
+        if result == battle.ESCAPE:
+            # 逃跑：既不算胜利也不算失败，胜场/金币/卡组/存档一律不动，直接回地图
+            self.show_text("你逃离了决斗……回到原来的地方。胜负、金币与卡组都没有变化。")
+            return
         if result:
             gain = 500 if boss else (200 + random.randint(0, 100))
             self.data["wins"] += 1
@@ -348,7 +476,9 @@ class Game(object):
         pool = [n for n in cd.MONSTER_LIST if cd.MON_INFO[n]["star"] <= tier]
         rng = random.Random()
         picks = rng.sample(pool, min(6, len(pool))) if pool else []
-        names = SHOP_BASE + picks
+        trap_pool = [n for n in cd.TRAPS]
+        picks_t = rng.sample(trap_pool, min(3, len(trap_pool))) if trap_pool else []
+        names = SHOP_BASE + picks + picks_t
         out = []
         for n in names:
             try:
@@ -373,7 +503,7 @@ class Game(object):
                 if c.kind == "怪兽":
                     txt = "%s %d/%d" % (c.name[:8], c.atk, c.df)
                 else:
-                    txt = "%s [魔法]" % c.name[:8]
+                    txt = "%s [%s]" % (c.name[:8], c.kind)
                 if on:
                     col = C_GOLD
                 elif self.data["coins"] < price:
@@ -393,7 +523,10 @@ class Game(object):
                 if sel.kind == "怪兽":
                     pic = sprites.monster_sprite_big(sel.name)
                 else:
-                    pic = sprites.spell_sprite_big(sel.effect)
+                    pic = sprites.card_art(sel.name)
+                    if pic is None:
+                        pic = (sprites.trap_sprite_big(sel.effect) if sel.kind == "陷阱"
+                               else sprites.spell_sprite_big(sel.effect))
                 self.logic.blit(pygame.transform.scale(pic, (80, 80)), (LOGIC_W - 104, 92))
             except Exception:
                 pass
@@ -412,21 +545,20 @@ class Game(object):
             elif key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                 c = stock[cur]
                 price = cd.price_of(c)
-                deck_now = build_deck(self.data)
-                if len(deck_now) >= MAX_DECK:
-                    self.show_text("卡组已满 %d 张，先精简再加卡。" % MAX_DECK)
-                    continue
-                same = sum(1 for x in deck_now if x.name == c.name)
-                if same >= 3:
-                    self.show_text("%s 已达 3 张上限。" % c.name)
-                    continue
-                if self.data["coins"] >= price:
-                    self.data["coins"] -= price
-                    self.data["extra"].append(c.name)
-                    write_save(self.data)
-                    self.show_text("买下 %s，已加入卡组。" % c.name)
-                else:
+                if self.data["coins"] < price:
                     self.show_text("金币不足，还差 %d。" % (price - self.data["coins"]))
+                    continue
+                self.data["coins"] -= price
+                # 买到的卡先进卡仓（仓库），卡组有空位就顺手加入，随时可在卡组编辑里调整
+                self.data.setdefault("collection", []).append(c.name)
+                why = why_cannot_add(self.data, c.name)
+                if not why:
+                    try_add_to_deck(self.data, c.name)
+                    msg = "买下 %s，已放入卡仓并加入卡组。" % c.name
+                else:
+                    msg = "买下 %s，已放入卡仓（%s，去「卡组编辑」调整）。" % (c.name, why)
+                write_save(self.data)
+                self.show_text(msg)
             elif key in (pygame.K_ESCAPE, pygame.K_0):
                 return
 
@@ -438,6 +570,117 @@ class Game(object):
         self.data["coins"] -= cost
         write_save(self.data)
         self.show_text("旅馆：好好睡了一觉，金币 -100。卡组状态焕然一新！")
+
+    def open_deck_editor(self):
+        """卡组编辑：左栏当前卡组，右栏卡仓剩余；回车在两栏之间搬卡。
+        规则：卡组最多 MAX_DECK 张、同名最多 MAX_SAME 张；改动立刻写档，退出即生效。"""
+        self.data.setdefault("deck", [])
+        self.data.setdefault("collection", [])
+        panel = 0
+        cur = [0, 0]
+        top = [0, 0]
+        rows = 13
+        msg = "选一张卡按回车：卡组↔卡仓 互搬"
+        while True:
+            deck = self.data["deck"]
+            col = self.data["collection"]
+            dcount = _counts(deck)
+            # 卡仓可用 = 持有 - 已编入卡组
+            left = {}
+            for n, k in _counts(col).items():
+                r = k - dcount.get(n, 0)
+                if r > 0:
+                    left[n] = r
+            dlist = sorted(dcount.items(), key=lambda kv: _card_sort_key(kv[0]))
+            clist = sorted(left.items(), key=lambda kv: _card_sort_key(kv[0]))
+            lists = (dlist, clist)
+            titles = ("当前卡组", "卡仓（未编入）")
+            for pi in range(2):
+                if lists[pi]:
+                    cur[pi] = max(0, min(cur[pi], len(lists[pi]) - 1))
+                else:
+                    cur[pi] = 0
+            s = self.logic
+            s.fill(C_DARK)
+            f0, f1, f2 = self.fonts
+            battle._text(s, f0, "卡组编辑", 8, 0, C_GOLD)
+            battle._text(s, f2, "卡组 %d/%d   卡仓 %d 张" % (len(deck), MAX_DECK, len(col)),
+                         LOGIC_W - 160, 5, (180, 190, 210))
+            for pi in range(2):
+                px, pw = 6 + pi * 240, 228
+                pygame.draw.polygon(s, (16, 22, 38), battle._chamfer(px, 22, pw, 230, 5))
+                pygame.draw.polygon(s, C_GOLD if panel == pi else (72, 92, 124),
+                                    battle._chamfer(px, 22, pw, 230, 5), 1)
+                battle._text(s, f2, "%s %d种" % (titles[pi], len(lists[pi])), px + 8, 24,
+                             C_GOLD if panel == pi else (170, 180, 200))
+                if cur[pi] < top[pi]:
+                    top[pi] = cur[pi]
+                if cur[pi] >= top[pi] + rows:
+                    top[pi] = cur[pi] - rows + 1
+                y = 40
+                for k in range(top[pi], min(len(lists[pi]), top[pi] + rows)):
+                    name, cnt = lists[pi][k]
+                    sel = (panel == pi and k == cur[pi])
+                    if sel:
+                        s.fill((44, 66, 104), (px + 4, y - 1, pw - 8, 15))
+                    c = cd.Card(name)
+                    tag = ("攻%d" % c.atk) if c.kind == "怪兽" else c.kind
+                    battle._text(s, f2, "%s x%d" % (name, cnt), px + 8, y,
+                                 C_GOLD if sel else C_TEXT, max_w=150)
+                    battle._text(s, f2, tag, px + pw - 48, y,
+                                 C_GOLD if sel else (150, 168, 196))
+                    y += 16
+                if not lists[pi]:
+                    battle._text(s, f2, "（空）", px + 10, 42, (120, 130, 150))
+            # 选中卡信息 + 操作提示
+            info = ""
+            if lists[panel]:
+                name = lists[panel][cur[panel]][0]
+                c = cd.Card(name)
+                if c.kind == "怪兽":
+                    info = "%s  ★%d  %s·%s  攻%d/防%d" % (name, c.star, c.race, c.attr, c.atk, c.df)
+                else:
+                    info = "%s  [%s] %s" % (name, c.kind, c.effect_text())
+            battle._text(s, f2, info, 10, 256, C_TEXT, max_w=LOGIC_W - 20)
+            battle._text(s, f2, msg, 10, 272, C_GOLD, max_w=LOGIC_W - 20)
+            battle._text(s, f2, "↑↓选择  ←→换栏  回车 加入/移除  S保存  ESC返回",
+                         10, 290, (168, 180, 200), max_w=LOGIC_W - 20)
+            self.present()
+            key = self.wait_key()
+            if key is None:
+                write_save(self.data)
+                return
+            lst = lists[panel]
+            if key == pygame.K_UP:
+                if lst:
+                    cur[panel] = (cur[panel] - 1) % len(lst)
+            elif key == pygame.K_DOWN:
+                if lst:
+                    cur[panel] = (cur[panel] + 1) % len(lst)
+            elif key in (pygame.K_LEFT, pygame.K_RIGHT, pygame.K_TAB):
+                panel = 1 - panel
+            elif key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                if not lst:
+                    msg = "这一栏还没有卡片"
+                else:
+                    name = lst[cur[panel]][0]
+                    if panel == 0:
+                        try_remove_from_deck(self.data, name)
+                        msg = "已从卡组移除 %s，回到卡仓" % name
+                    else:
+                        why = why_cannot_add(self.data, name)
+                        if why:
+                            msg = "%s：%s" % (name, why)
+                        else:
+                            try_add_to_deck(self.data, name)
+                            msg = "%s 已加入卡组" % name
+                    write_save(self.data)
+            elif key == pygame.K_s:
+                write_save(self.data)
+                msg = "已保存"
+            elif key in (pygame.K_ESCAPE, pygame.K_q):
+                write_save(self.data)
+                return
 
     def open_deck(self):
         deck = build_deck(self.data)
@@ -452,7 +695,7 @@ class Game(object):
                 break
             c = cd.Card(name)
             battle._text(self.logic, self.fonts[2], "%-8s x%d   %s" % (name, n,
-                        ("攻%d/防%d" % (c.atk, c.df)) if c.kind == "怪兽" else "[魔法]"),
+                        ("攻%d/防%d" % (c.atk, c.df)) if c.kind == "怪兽" else "[%s]" % c.kind),
                         20, y, C_TEXT)
             y += 15
         battle._text(self.logic, self.fonts[2], "任意键返回", 20, LOGIC_H - 20, C_GOLD)
@@ -466,14 +709,22 @@ class Game(object):
             r = cd.MON_INFO[n]["race"]
             if r not in races:
                 races.append(r)
+        # 图鉴分组：怪兽按种族，外加魔法卡 / 陷阱卡两组
+        races.append("魔法卡")
+        races.append("陷阱卡")
         cache = {}
         ri = 0
         idx = 0
         while True:
             race = races[ri]
             if race not in cache:
-                cache[race] = [n for n in cd.MONSTER_LIST
-                               if race == "全部" or cd.MON_INFO[n]["race"] == race]
+                if race == "魔法卡":
+                    cache[race] = list(cd.SPELLS.keys())
+                elif race == "陷阱卡":
+                    cache[race] = list(cd.TRAPS.keys())
+                else:
+                    cache[race] = [n for n in cd.MONSTER_LIST
+                                   if race == "全部" or cd.MON_INFO[n]["race"] == race]
             pool = cache[race]
             total = len(pool)
             if total == 0:
@@ -488,11 +739,14 @@ class Game(object):
             start = page * per
             for i in range(start, min(start + per, total)):
                 n = pool[i]
-                info = cd.MON_INFO[n]
+                card = cd.Card(n)
                 on = (i == idx)
                 if on:
                     self.logic.fill((44, 66, 104), (10, y - 2, 296, 18))
-                txt = "%s %d/%d %s·%s" % (n[:9], info["atk"], info["df"], info["star"], info["attr"])
+                if card.kind == "怪兽":
+                    txt = "%s %d/%d %s·%s" % (n[:9], card.atk, card.df, card.star, card.attr)
+                else:
+                    txt = "%s [%s] %s" % (n[:10], card.kind, card.effect_text())
                 battle._text(self.logic, self.fonts[2], txt, 16, y, C_GOLD if on else C_TEXT)
                 y += 18
             battle._text(self.logic, self.fonts[2], "%d/%d 第%d/%d页" % (idx + 1 if total else 0, total, page + 1, pages),
@@ -503,18 +757,34 @@ class Game(object):
                 except Exception:
                     pass
                 sel = pool[idx]
-                info = cd.MON_INFO[sel]
+                selcard = cd.Card(sel)
                 try:
-                    img = pygame.transform.scale(sprites.monster_sprite_big(sel), (96, 96))
-                    self.logic.blit(img, (LOGIC_W - 118, 54))
+                    # 官方卡图优先（怪兽/魔法/陷阱同一套），取不到回退像素图
+                    pic = sprites.card_art(sel)
+                    if pic is None:
+                        if selcard.kind == "怪兽":
+                            pic = sprites.monster_sprite_big(sel)
+                        elif selcard.kind == "陷阱":
+                            pic = sprites.trap_sprite_big(selcard.effect)
+                        else:
+                            pic = sprites.spell_sprite_big(selcard.effect)
+                    self.logic.blit(pygame.transform.scale(pic, (96, 96)), (LOGIC_W - 118, 54))
                 except Exception:
                     pass
                 battle._text(self.logic, self.fonts[1], sel[:8], LOGIC_W - 128, 158, C_GOLD)
-                battle._text(self.logic, self.fonts[2], "%s %s %d星" % (info["race"], info["attr"], info["star"]),
-                             LOGIC_W - 128, 178, (200, 208, 224))
-                battle._text(self.logic, self.fonts[2], "攻%d 防%d" % (info["atk"], info["df"]),
-                             LOGIC_W - 128, 194, C_TEXT)
-                desc = info["desc"]
+                if selcard.kind == "怪兽":
+                    battle._text(self.logic, self.fonts[2],
+                                 "%s %s %d星" % (selcard.race, selcard.attr, selcard.star),
+                                 LOGIC_W - 128, 178, (200, 208, 224))
+                    battle._text(self.logic, self.fonts[2], "攻%d 防%d" % (selcard.atk, selcard.df),
+                                 LOGIC_W - 128, 194, C_TEXT)
+                else:
+                    battle._text(self.logic, self.fonts[2], "[%s] %s" % (selcard.kind, selcard.effect_text()),
+                                 LOGIC_W - 128, 178,
+                                 (246, 156, 196) if selcard.kind == "陷阱" else (150, 226, 184))
+                    battle._text(self.logic, self.fonts[2], "售价 %dG" % cd.price_of(selcard),
+                                 LOGIC_W - 128, 194, C_TEXT)
+                desc = selcard.desc
                 yy = 212
                 for k in range(0, min(len(desc), 48), 12):
                     battle._text(self.logic, self.fonts[2], desc[k:k + 12], LOGIC_W - 128, yy, (168, 176, 196))
@@ -567,8 +837,8 @@ class Game(object):
                         elif ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                             sel = self.menu_items[self.menu_cur]
                             self.menu_open = False
-                            if sel == "查看卡组":
-                                self.open_deck()
+                            if sel in ("卡组编辑", "查看卡组"):
+                                self.open_deck_editor()
                             elif sel == "卡牌图鉴":
                                 self.open_codex()
                             elif sel == "卡图开关":
@@ -642,6 +912,70 @@ class Game(object):
         }.get(ch, "空旷的广场。往草地走走吧。")
 
 
+_INSTANCE_LOCK = None
+_INSTANCE_MUTEX = "Local\\YGO_RPG_SINGLE_INSTANCE_V1"
+
+
+def _acquire_single_instance():
+    """单实例保护：同一时间只允许一个游戏进程，重复启动立即退出。
+    Windows 用命名互斥量（进程结束由系统自动释放，不会残留死锁）；
+    其它平台退回非阻塞文件锁。任何异常都不阻塞正常启动。"""
+    global _INSTANCE_LOCK
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateMutexW.restype = wintypes.HANDLE
+            k32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+            handle = k32.CreateMutexW(None, False, _INSTANCE_MUTEX)
+            err = ctypes.get_last_error()
+            if not handle:
+                return True
+            if err == 183:                 # ERROR_ALREADY_EXISTS
+                k32.CloseHandle(handle)
+                return False
+            _INSTANCE_LOCK = handle
+            return True
+        except Exception:
+            pass
+    try:
+        import tempfile
+        path = os.path.join(tempfile.gettempdir(), "ygo_rpg_instance.lock")
+        fp = open(path, "wb")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(fp.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except Exception:
+            fp.close()
+            return False
+        _INSTANCE_LOCK = fp
+        return True
+    except Exception:
+        return True
+
+
+def _focus_existing_window():
+    """已有实例在跑：把它的窗口提到前台，重复启动的进程直接退出（不再开新窗口）。"""
+    print("游戏已经在运行，已切换到已有窗口。")
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        u32 = ctypes.windll.user32
+        hwnd = u32.FindWindowW(None, "Yu-Gi-Oh! RPG - GBA Style")
+        if hwnd:
+            if u32.IsIconic(hwnd):
+                u32.ShowWindow(hwnd, 9)          # SW_RESTORE
+            u32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+
+
 def main():
     game = Game()
     if len(cd.MONSTER_LIST) < 100:
@@ -658,4 +992,7 @@ def main():
 
 
 if __name__ == "__main__":
+    if not _acquire_single_instance():
+        _focus_existing_window()
+        sys.exit(0)
     main()

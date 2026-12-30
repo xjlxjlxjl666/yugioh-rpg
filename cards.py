@@ -204,6 +204,40 @@ SPELL_RAW = [
 
 _RAW = {"monsters": [], "spells": [{"n": n, "e": e, "amt": a, "desc": d} for n, e, a, d in SPELL_RAW]}
 
+# ---------------------------------------------------------------- 陷阱卡（效果明确、无结算歧义）
+#   effect  ->  触发时机见 TRAP_TIMING：attack=对手攻击宣言 / summon=对手召唤成功 / own_main=自己主要阶段
+TRAP_RAW = [
+    ("攻击无力化", "negate_attack", 0, "对手怪兽攻击宣言时发动：那次攻击无效，该怪兽本回合不能再攻击。"),
+    ("炸裂装甲", "destroy_attacker", 0, "对手怪兽攻击宣言时发动：破坏那只攻击的怪兽。"),
+    ("神圣防护罩 -反射镜力-", "destroy_all_atk", 0, "对手怪兽攻击宣言时发动：对手场上攻击表示的怪兽全部破坏。"),
+    ("魔法筒", "reflect_damage", 0, "对手怪兽攻击宣言时发动：那次攻击无效，给予对手该怪兽攻击力数值的伤害。"),
+    ("和睦的使者", "no_battle_damage", 0, "对手怪兽攻击宣言时发动：本回合自己怪兽不会被战斗破坏，战斗伤害为 0。"),
+    ("落穴", "destroy_summon", 1000, "对手召唤攻击力 1000 以上的怪兽时发动：破坏那只怪兽。"),
+    ("强欲之瓶", "draw", 1, "盖放后，在自己的抽卡阶段自动发动：抽 1 张卡。"),
+]
+
+# 魔法 / 陷阱的官方卡片 ID：由百鸽官方卡库(ygocdb)按官方中文卡名精确解析后写入
+# data/spelltrap.json，绝不使用记忆或猜测的 ID；文件缺失时这些卡只用像素图兜底。
+ST_FILE = "spelltrap.json"
+ST_IDS = {}
+
+
+def load_spell_trap_ids():
+    """name -> (官方卡片 ID, 卡种)，来源 data/spelltrap.json。"""
+    raw = _read_json(_find(ST_FILE))
+    out = {}
+    if not raw:
+        return out
+    for name, v in (raw.get("cards") or {}).items():
+        try:
+            cid = int((v or {}).get("cid") or 0)
+        except Exception:
+            continue
+        kind = (v or {}).get("kind") or ""
+        if cid > 0 and kind in ("魔法", "陷阱"):
+            out[name] = (cid, kind)
+    return out
+
 # ---------------------------------------------------------------- 内置经典卡（旧译名，有手绘像素模板）
 LEGACY_MONSTERS = [
     ("栗子球", 300, 200, 1, "软乎乎的小毛球。虽然很弱，但很会躲。"),
@@ -235,14 +269,124 @@ LEGACY_STYLE = {"栗子球": ("恶魔", "暗"), "宝贝龙": ("龙", "风"), "�
                 "黑魔术师": ("魔法师", "暗"), "青眼白龙": ("龙", "光"), "青眼亚白龙": ("龙", "光"),
                 "真红眼暗钢龙": ("龙", "暗"), "电子终结龙": ("机械", "光")}
 
+# ---------------------------------------------------------------- 卡图可用性
+#   判据只有一条：官方卡图源（https://cdn.233.momobako.com/ygopro/pics/{id}.jpg）上是否真有这张图。
+#   结论由 data/art_missing.json 提供（全量探测结果，仅收录确认 404 的卡片）。
+#   本地 cache/cardimg 只是「已下载」的缓存，绝不作为「有没有官方卡图」的依据；
+#   网络超时/连接异常一律视为「未知」，保留卡片、运行时按需下载。
+ART_PROBE_FILE = "art_missing.json"
+ART_SOURCE = "https://cdn.233.momobako.com/ygopro/pics/%d.jpg"
+
+ART_IDS = set()                 # 本地已落盘的官方卡图 ID（仅用于显示统计/优先加载）
+OFFICIAL_ART_MISSING = set()    # 官方源确认无卡图的 ID（唯一剔除依据）
+ART_PROBE_META = {}             # 探测元信息（时间/来源/统计），仅用于展示
+
+
+def art_dirs():
+    """卡图缓存目录：exe/源码同目录优先，其次打包内置目录。"""
+    out = []
+    for d in (os.path.join(_work_dir(), "cache", "cardimg"),
+              os.path.join(_base_dir(), "cache", "cardimg")):
+        if d and d not in out:
+            out.append(d)
+    return out
+
+
+def scan_art_ids():
+    """扫描本地已落盘的官方卡图 ID 集合（0 号占位图不算）。"""
+    ids = set()
+    for d in art_dirs():
+        try:
+            for n in os.listdir(d):
+                if not n.lower().endswith(".png"):
+                    continue
+                stem = os.path.splitext(n)[0]
+                if stem.isdigit():
+                    cid = int(stem)
+                    if cid > 0:
+                        ids.add(cid)
+        except Exception:
+            continue
+    return ids
+
+
+def has_art(name):
+    """该怪兽在官方卡图源上是否有官方卡图（与本地是否已下载无关）"""
+    info = MON_INFO.get(name)
+    if not info:
+        return False
+    cid = int(info.get("cid") or 0)
+    if cid <= 0:
+        return False
+    return cid not in OFFICIAL_ART_MISSING
+
+
+def has_local_art(name):
+    """本地是否已缓存该卡的官方卡图（图鉴/卡店可优先用，其余按需下载）"""
+    info = MON_INFO.get(name)
+    if not info:
+        return False
+    cid = int(info.get("cid") or 0)
+    return bool(cid) and cid in ART_IDS
+
+
+def load_official_missing():
+    """读取官方卡图存在性探测结论。
+    文件缺失/损坏 → 返回空集：读不到数据时宁可保留全部卡片，也不能把卡删掉。"""
+    raw = _read_json(_find(ART_PROBE_FILE))
+    if not raw:
+        return set(), {}
+    if isinstance(raw, list):
+        ids, meta = raw, {}
+    else:
+        ids = raw.get("missing") or []
+        meta = {k: raw[k] for k in ("probed_at", "source", "counts", "unknown_count")
+                if raw.get(k) is not None}
+    out = set()
+    for x in ids:
+        try:
+            cid = int(x)
+        except Exception:
+            continue
+        if cid > 0:
+            out.add(cid)
+    return out, meta
+
+
 # ---------------------------------------------------------------- 组织卡池
 MONSTERS = {}      # name -> (atk, df, star, desc)  兼容旧接口
 MON_INFO = {}      # name -> dict(race/attr/normal/cid/eff...)
 MONSTER_LIST = []  # 按 ATK 降序，用于图鉴/卡组构建
+DROPPED_NO_ART = []  # 因缺官方卡图被清理的怪兽名
+
+
+def _prune_without_art():
+    """只剔除「官方卡图源确认没有卡图」的怪兽。
+    以前按本地 cache/cardimg 是否有图判断，会把几千张尚未下载的卡误删；
+    现在只认 data/art_missing.json 里确认 404 的 ID，其余全部保留并走运行时按需下载。
+    网络异常、探测未完成一律保留（不能当成没图）。"""
+    global MONSTER_LIST, ART_IDS, DROPPED_NO_ART, OFFICIAL_ART_MISSING, ART_PROBE_META
+    ART_IDS = scan_art_ids()
+    missing, meta = load_official_missing()
+    OFFICIAL_ART_MISSING = missing
+    ART_PROBE_META = meta
+    dropped = []
+    for n, i in list(MON_INFO.items()):
+        try:
+            cid = int(i.get("cid") or 0)
+        except Exception:
+            cid = 0
+        if cid > 0 and cid in missing:
+            dropped.append(n)
+            MON_INFO.pop(n, None)
+            MONSTERS.pop(n, None)
+    DROPPED_NO_ART = sorted(dropped)
+    MONSTER_LIST = sorted(MON_INFO.keys(), key=lambda n: (-MON_INFO[n]["atk"], n))
+    return len(dropped)
 
 
 def rebuild_pool():
-    """用当前 CACHE + 内置经典卡重建内存卡池。"""
+    """用当前 CACHE + 内置经典卡重建内存卡池，并剔除官方源确认没有卡图的怪兽。"""
     global MONSTERS, MON_INFO, MONSTER_LIST
     MONSTERS = {}
     MON_INFO = {}
@@ -259,16 +403,20 @@ def rebuild_pool():
                         "race": race, "attr": attr,
                         "normal": bool(is_normal), "cid": cid}
 
-    for _n, _a, _d, _s, _desc in LEGACY_MONSTERS:
-        if _n in MON_INFO:
-            continue
-        _race, _attr = LEGACY_STYLE.get(_n, ("无", "无"))
-        MONSTERS[_n] = (_a, _d, _s, _desc)
-        MON_INFO[_n] = {"atk": _a, "df": _d, "star": _s, "desc": _desc,
-                        "race": _race, "attr": _attr, "normal": True, "cid": 0}
+    # 内置经典卡（旧译名、没有官方卡片 ID）只在官方卡池不可用时兜底，
+    # 正常情况不混进卡池——它们取不到官方卡图，且与官方命名的同一张卡重复。
+    if len(MON_INFO) < 50:
+        for _n, _a, _d, _s, _desc in LEGACY_MONSTERS:
+            if _n in MON_INFO:
+                continue
+            _race, _attr = LEGACY_STYLE.get(_n, ("无", "无"))
+            MONSTERS[_n] = (_a, _d, _s, _desc)
+            MON_INFO[_n] = {"atk": _a, "df": _d, "star": _s, "desc": _desc,
+                            "race": _race, "attr": _attr, "normal": True, "cid": 0}
 
-    MONSTER_LIST = sorted(MON_INFO.keys(), key=lambda n: (-MON_INFO[n]["atk"], n))
+    _prune_without_art()
     return len(MONSTER_LIST)
+
 
 
 def sync(allow_network=True, log=None):
@@ -285,6 +433,36 @@ SPELLS = {}
 for _s in _RAW.get("spells", []):
     SPELLS[_s["n"]] = (_s["e"], int(_s.get("amt", 0)), _s.get("desc", ""))
 
+# 陷阱：name -> (effect, amount, desc)
+TRAPS = {}
+for _n, _e, _a, _d in TRAP_RAW:
+    TRAPS[_n] = (_e, int(_a), _d)
+
+# 魔法 / 陷阱的官方卡片 ID（卡图走与怪兽同一套 cache/cardimg 机制）
+ST_IDS = load_spell_trap_ids()
+SPELL_IDS = {n: ST_IDS[n][0] for n in SPELLS if n in ST_IDS}
+TRAP_IDS = {n: ST_IDS[n][0] for n in TRAPS if n in ST_IDS}
+
+# 陷阱触发时机：盖放当回合不能发动，之后每次时点到来时由持有方决定是否发动
+TRAP_TIMING = {
+    "negate_attack": "attack", "reflect_damage": "attack",
+    "destroy_attacker": "attack", "destroy_all_atk": "attack",
+    "no_battle_damage": "attack", "destroy_summon": "summon",
+    "draw": "own_main",
+}
+
+
+def cid_of(name):
+    """任意卡名对应的官方卡片 ID（怪兽走官方卡池，魔法/陷阱走官方解析表）。"""
+    info = MON_INFO.get(name)
+    if info:
+        try:
+            return int(info.get("cid") or 0)
+        except Exception:
+            return 0
+    v = ST_IDS.get(name)
+    return v[0] if v else 0
+
 # 卡池统计
 def stats():
     races, attrs = {}, {}
@@ -292,13 +470,19 @@ def stats():
         i = MON_INFO[n]
         races[i["race"]] = races.get(i["race"], 0) + 1
         attrs[i["attr"]] = attrs.get(i["attr"], 0) + 1
-    return {"monsters": len(MONSTER_LIST), "spells": len(SPELLS),
+    return {"monsters": len(MONSTER_LIST), "spells": len(SPELLS), "traps": len(TRAPS),
             "normal": sum(1 for n in MONSTER_LIST if MON_INFO[n]["normal"]),
             "races": races, "attrs": attrs}
 
 
 EFFECT_TEXT = {"draw": "抽卡", "heal": "恢复LP", "damage": "伤害",
                "destroy_all": "全场破坏", "destroy_opp": "破坏敌怪", "buff_atk": "攻击强化"}
+
+# 陷阱效果短名（卡面/详情用）
+TRAP_TEXT = {"negate_attack": "攻击无效", "destroy_attacker": "破坏攻击怪兽",
+             "destroy_all_atk": "全破攻表怪兽", "reflect_damage": "伤害反弹",
+             "no_battle_damage": "战破免疫", "destroy_summon": "召唤时破坏",
+             "draw": "抽卡"}
 
 
 # 旧版魔法译名 -> 官方中文名（保证老存档不崩）
@@ -343,7 +527,21 @@ class Card:
             self.race = ""
             self.attr = ""
             self.normal = False
-            self.cid = 0
+            # 官方卡片 ID（来自 data/spelltrap.json），卡面走官方卡图
+            self.cid = ST_IDS.get(name, (0, ""))[0]
+        elif name in TRAPS:
+            effect, amount, desc = TRAPS[name]
+            self.kind = "陷阱"
+            self.atk = 0
+            self.df = 0
+            self.star = 0
+            self.effect = effect
+            self.amount = amount
+            self.desc = desc
+            self.race = ""
+            self.attr = ""
+            self.normal = False
+            self.cid = ST_IDS.get(name, (0, ""))[0]
         else:
             raise KeyError("未知卡牌: %s" % name)
         self.base_atk = self.atk
@@ -361,9 +559,11 @@ class Card:
     def brief(self):
         if self.kind == "怪兽":
             return "%s 攻%d/防%d" % (self.name, self.atk, self.df)
-        return "%s[魔法]" % self.name
+        return "%s[%s]" % (self.name, self.kind)
 
     def effect_text(self):
+        if self.kind == "陷阱":
+            return TRAP_TEXT.get(self.effect, str(self.effect))
         return EFFECT_TEXT.get(self.effect, str(self.effect))
 
     def __repr__(self):
@@ -374,46 +574,72 @@ class Card:
 SPELL_PRICE = {"draw": 230, "heal": 250, "damage": 300,
                "destroy_all": 900, "destroy_opp": 600, "buff_atk": 350}
 
+TRAP_PRICE = {"negate_attack": 500, "destroy_attacker": 550, "destroy_all_atk": 900,
+              "reflect_damage": 700, "no_battle_damage": 450, "destroy_summon": 500,
+              "draw": 300}
+
 
 def price_of(card):
-    """卡牌售价：魔法按效果类型定价，怪兽按星级/攻防"""
+    """卡牌售价：魔法/陷阱按效果类型定价，怪兽按星级/攻防"""
     if card.kind == "魔法":
         return SPELL_PRICE.get(card.effect, 250)
+    if card.kind == "陷阱":
+        return TRAP_PRICE.get(card.effect, 500)
     base = 60 + card.star * 45 + card.atk // 12 + card.df // 25
     return int(base // 10 * 10)
 
 
 def _deck(*specs):
+    """构造卡组：自动跳过已被清理（不在当前卡池）的卡，保证卡组永远可用。"""
     out = []
     for name, n in specs:
-        for _ in range(n):
-            out.append(Card(name))
+        if name not in MON_INFO and name not in SPELLS and name not in TRAPS:
+            continue
+        for _ in range(int(n)):
+            try:
+                out.append(Card(name))
+            except KeyError:
+                break
+    if not out:
+        # 极端兜底：卡池里随便挑低星怪兽，保证能开局
+        mons = [n for n in MONSTER_LIST if MON_INFO[n]["star"] <= 4][:10] or MONSTER_LIST[:10]
+        out = [Card(n) for n in mons]
     return out
 
 
 # ---------------------------------------------------------------- 卡组
 def STARTER_DECK():
-    return _deck(("栗子球",1),("宝贝龙",3),("时间魔术师",1),("圣妖精",2),
-                   ("哈比女郎",2),("黑森林魔女",2),("岩石巨兵",2),("巨盾守护者",2),
-                   ("磁石战士",2),("双头龙",2),("诅咒之龙",2),("千年龙",2),
-                   ("暗黑骑士盖亚",1),("恶魔召唤",1),("真红眼黑龙",1),("黑魔术师",1),
-                   ("强欲之壶",3),("治疗之神 迪安·凯特",3),("火球",2),("黑洞",2),("天使的施舍",2),)
+    """主角初始卡组：低星主力铺场 + 少量上级怪兽收尾，前期就能打出节奏。
+    全部卡牌都带官方卡图（经过卡池清理校验）。"""
+    return _deck(("栗子球", 1), ("时间魔术师", 2), ("食人植物", 2),
+                 ("银牙狼", 3), ("岩石巨兵", 2), ("宝贝龙", 2),
+                 ("牛头人", 3), ("双头恐龙王", 2), ("神圣人偶", 2),
+                 ("精灵剑士", 2), ("鹰身女郎", 2), ("魔物狩人", 2),
+                 ("诅咒之龙", 2), ("恶魔召唤", 2),
+                 ("真红眼黑龙", 1), ("黑魔术师", 1),
+                 ("强欲之壶", 2), ("天使的施舍", 1), ("治疗之神 迪安·凯特", 2),
+                 ("火球", 2), ("黑洞", 1), ("雷击", 1))
 
 
 def RIVAL_DECK():
-    return _deck(("栗子球",2),("宝贝龙",2),("哈比女郎",3),("黑森林魔女",2),
-                   ("岩石巨兵",3),("磁石战士",3),("双头龙",3),("诅咒之龙",3),
-                   ("千年龙",2),("暗黑骑士盖亚",2),("恶魔召唤",2),
-                   ("强欲之壶",2),("治疗之神 迪安·凯特",2),("火球",2),("黑洞",1),
-                   ("青眼亚白龙",1),)
+    """路人对决卡组：中等强度，能稳定铺出 1600~2500 的怪兽。"""
+    return _deck(("栗子球", 1), ("银牙狼", 3), ("猛犸的墓场", 2), ("宝贝龙", 2),
+                 ("牛头人", 3), ("双头恐龙王", 3), ("铠蜥蜴", 2),
+                 ("美杜莎的亡灵", 2), ("老虎斧战士", 2), ("精灵剑士", 2),
+                 ("诅咒之龙", 2), ("恶魔召唤", 2), ("真红眼黑龙", 1),
+                 ("强欲之壶", 2), ("火球", 2), ("治疗之神 迪安·凯特", 2), ("黑洞", 1),
+                 ("炸裂装甲", 2), ("攻击无力化", 1), ("强欲之瓶", 1))
 
 
 def BOSS_DECK():
-    return _deck(("栗子球",1),("圣妖精",2),("巨盾守护者",2),("岩石巨兵",2),
-                   ("双头龙",2),("诅咒之龙",2),("千年龙",2),("暗黑骑士盖亚",3),
-                   ("恶魔召唤",2),("真红眼黑龙",2),("黑魔术师",3),("青眼白龙",2),
-                   ("青眼亚白龙",1),("电子终结龙",1),("真红眼暗钢龙",1),
-                   ("强欲之壶",2),("治疗之神 迪安·凯特",2),("火球",2),)
+    """城堡 BOSS 卡组：上级怪兽压制，2500~3000 打点。"""
+    return _deck(("银牙狼", 2), ("岩石巨兵", 2), ("牛头人", 3), ("双头恐龙王", 2),
+                 ("诅咒之龙", 2), ("审判者", 2), ("恶魔召唤", 3),
+                 ("真红眼黑龙", 2), ("黑魔术师", 3), ("青眼白龙", 2), ("混沌战士", 1),
+                 ("强欲之壶", 2), ("治疗之神 迪安·凯特", 2), ("火球", 2),
+                 ("黑洞", 2), ("雷击", 2),
+                 ("神圣防护罩 -反射镜力-", 1), ("魔法筒", 1), ("炸裂装甲", 2), ("和睦的使者", 1))
+
 
 
 FIELD_DECKS = {"RIVAL": RIVAL_DECK, "BOSS": BOSS_DECK}
@@ -473,6 +699,8 @@ def random_deck(size=40, seed=None, race=None, attr=None, max_star=None, spell_r
         final.extend([n] * min(c, 3))
     spells = list(SPELLS.keys())
     rng.shuffle(spells)
+    traps = [n for n in TRAPS if TRAP_IDS.get(n)]
+    rng.shuffle(traps)
     deck = []
     for n in final:
         try:
@@ -480,8 +708,13 @@ def random_deck(size=40, seed=None, race=None, attr=None, max_star=None, spell_r
         except KeyError:
             pass
     si = 0
-    while len(deck) < size and spells:
-        deck.append(Card(spells[si % len(spells)]))
+    while len(deck) < size and (spells or traps):
+        if traps and si % 5 == 4:
+            deck.append(Card(traps[(si // 5) % len(traps)]))
+        elif spells:
+            deck.append(Card(spells[si % len(spells)]))
+        else:
+            deck.append(Card(traps[si % len(traps)]))
         si += 1
     rng.shuffle(deck)
     return deck[:size]
@@ -499,7 +732,8 @@ def theme_decks(seed=20261229):
 
 if __name__ == "__main__":
     s = stats()
-    print("怪兽 %d 种（通常 %d）/ 魔法 %d 种" % (s["monsters"], s["normal"], s["spells"]))
+    print("怪兽 %d 种（通常 %d）/ 魔法 %d 种 / 陷阱 %d 种"
+          % (s["monsters"], s["normal"], s["spells"], s["traps"]))
     print("初始卡组 %d 张" % len(STARTER_DECK()))
     print("对手卡组 %d 张 / BOSS %d 张" % (len(RIVAL_DECK()), len(BOSS_DECK())))
     d = random_deck(40, seed=1)
