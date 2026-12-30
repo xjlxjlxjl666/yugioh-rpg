@@ -11,7 +11,7 @@ import pygame
 import cards
 
 IMG_URL = "https://cdn.233.momobako.com/ygopro/pics/%d.jpg"
-THUMB = 96                      # 游戏内统一按 96x96 存
+THUMB_W, THUMB_H = 210, 280     # 3:4 卡片比例，详情面板可原尺寸展开不糊
 _MEM = {}                       # 内存缓存 id -> Surface
 _FAILED = set()                 # 下载失败的不再重试
 _QUEUE = queue.Queue()
@@ -88,7 +88,14 @@ def _download(cid):
         import io
         surf = pygame.image.load(io.BytesIO(raw))
         surf = surf.convert_alpha() if pygame.display.get_surface() else surf
-        surf = pygame.transform.smoothscale(surf, (THUMB, THUMB))
+        sw, sh = surf.get_size()
+        # 先按原始比例缩到能装进 126x168 的最大尺寸，再多留一圈裁切余量
+        k = max(THUMB_W / float(sw), THUMB_H / float(sh))
+        nw, nh = max(THUMB_W, int(sw * k)), max(THUMB_H, int(sh * k))
+        surf = pygame.transform.smoothscale(surf, (nw, nh))
+        if nw > THUMB_W or nh > THUMB_H:
+            surf = surf.subsurface(pygame.Rect((nw - THUMB_W) // 2, (nh - THUMB_H) // 2,
+                                               THUMB_W, THUMB_H)).copy()
         p = _thumb_path(cid)
         if p:
             try:
