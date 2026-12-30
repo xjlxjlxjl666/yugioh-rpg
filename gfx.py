@@ -200,24 +200,34 @@ def _rock(seed):
 
 
 def _wall(seed):
-    """山壁：不规则岩块堆叠，顶部不画整条亮边，避免连续墙面出现网格横纹"""
+    """山壁：大尺度岩块起伏 + 纵向裂纹 + 受光岩棱，跨格衔接避免网格感"""
     s = _new((64, 68, 82))
     rng = random.Random(seed + 31)
-    for _ in range(7):
-        cx, cy = rng.randrange(-2, 34), rng.randrange(-2, 34)
-        rr = 5 + rng.randrange(8)
-        col = rng.choice([(58, 62, 76), (74, 78, 94), (52, 56, 70), (70, 74, 90)])
-        pygame.draw.ellipse(s, col, pygame.Rect(cx - rr, cy - rr // 2, rr * 2, max(4, rr)))
-    # 左上方受光的岩棱
-    for _ in range(9):
-        x, y = rng.randrange(1, 28), rng.randrange(1, 28)
-        w = 3 + rng.randrange(5)
+    for _ in range(6):
+        cx, cy = rng.randrange(-10, 42), rng.randrange(-10, 42)
+        rr = 10 + rng.randrange(14)
+        col = rng.choice([(56, 60, 74), (76, 80, 96), (50, 54, 68), (70, 74, 90)])
+        pygame.draw.ellipse(s, col, pygame.Rect(cx - rr, cy - rr // 2, rr * 2, max(6, rr)))
+    # 受光岩棱
+    for _ in range(8):
+        x, y = rng.randrange(-2, 26), rng.randrange(-2, 26)
+        w = 4 + rng.randrange(8)
         _rect(s, x, y, w, 1, (96, 102, 122))
-        _rect(s, x, y + 1, w, 1, (76, 82, 100))
-    _dither(s, 0, 0, TILE, TILE, (56, 60, 74), 0.16, seed)
-    _dots(s, (44, 48, 60), seed + 19, 12)
-    _dots(s, (108, 114, 134), seed + 7, 8)
-    _dots(s, (70, 104, 72), seed + 3, 6)      # 苔
+        _rect(s, x, y + 1, w, 1, (74, 80, 98))
+    # 一条断续裂纹（不画成规则竖条）
+    if seed % 2 == 0:
+        x = rng.randrange(4, 27)
+        for k in range(rng.randrange(0, 10), TILE):
+            if rng.random() < 0.35:
+                continue
+            if 0 <= k < TILE and 0 <= x < TILE:
+                _px(s, x, k, (50, 54, 66))
+            if rng.random() < 0.3:
+                x += rng.choice((-1, 0, 1))
+    _dither(s, 0, 0, TILE, TILE, (54, 58, 72), 0.14, seed)
+    _dots(s, (44, 48, 60), seed + 19, 10)
+    _dots(s, (112, 118, 138), seed + 7, 9)
+    _dots(s, (72, 106, 74), seed + 3, 7)
     return s
 
 
