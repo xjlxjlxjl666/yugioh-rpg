@@ -17,6 +17,8 @@ import cards as cd
 import cardart
 import sprites
 import battle
+import world
+import gfx
 
 LOGIC_W, LOGIC_H = 480, 320
 SCALE = 2
@@ -30,62 +32,74 @@ C_GOLD = (250, 214, 92)
 C_DARK = (14, 20, 38)
 C_BORDER = (168, 192, 220)
 
-MAP_W, MAP_H = 40, 20
+MAP_W, MAP_H = world.AREA_W, world.AREA_H
 
-
-def _build_map():
-    """程序化生成地图，避免手数字符出错
-    # 墙 / . 地面 / G 草地(遇敌) / T 树 / S 卡店 / H 旅馆 / B 城堡
-    """
-    g = [["." for _ in range(MAP_W)] for _ in range(MAP_H)]
-    for x in range(MAP_W):
-        g[0][x] = "#"
-        g[MAP_H - 1][x] = "#"
-    for y in range(MAP_H):
-        g[y][0] = "#"
-        g[y][MAP_W - 1] = "#"
-    # 装饰树
-    for (x, y) in [(2, 2), (5, 2), (2, 3), (5, 3), (33, 2), (36, 2), (33, 3), (36, 3)]:
-        g[y][x] = "T"
-    # 卡店（单格蓝顶房）与旅馆（单格红顶房）
-    g[2][15] = "S"
-    g[2][23] = "H"
-    # 中央草原
-    for y in range(7, 14):
-        for x in range(5, 33):
-            g[y][x] = "G"
-    # 草地中的树丛
-    for (x, y) in [(9, 9), (10, 9), (9, 10), (10, 10), (21, 9), (22, 9), (21, 10), (22, 10)]:
-        g[y][x] = "T"
-    # 通往城堡的土路
-    for y in range(7, 14):
-        for x in range(18, 21):
-            g[y][x] = "."
-    # 决斗王城堡（一排城墙）
-    for y in (15, 16, 17):
-        for x in range(18, 24):
-            g[y][x] = "B"
-    return ["".join(r) for r in g]
-
-
-MAP_ROWS = _build_map()
-
-SOLID = set("#TSHB")
+SOLID = world.SOLID
 ENCOUNTER_RATE = 0.09
 
-# 事件格：(x, y) -> 事件名
-EVENTS = {
-    (15, 3): "shop",      # 卡店门前
-    (23, 3): "inn",       # 旅馆门前
-    (20, 18): "boss",     # 城堡正门
-}
+AREA_ID = world.START_AREA
+MAP_ROWS = world.rows_of(AREA_ID)
+EVENTS = world.events_of(AREA_ID)
+NPCS = world.npcs_of(AREA_ID)
 
-NPCS = [
-    {"x": 9, "y": 12, "name": "见习决斗者", "deck": "RIVAL", "line": "新人？来一场吧！"},
-    {"x": 28, "y": 11, "name": "流浪决斗者", "deck": "RIVAL", "line": "打赢我，金币归你。"},
-    {"x": 33, "y": 8, "name": "牌商", "deck": "RIVAL", "line": "卡，我用决斗换的。"},
-]
 
+def current_badges(data):
+    """已获得的徽章 id 列表（只保留合法的 1..8）"""
+    out = []
+    for b in (data.get("badges") or []):
+        try:
+            b = int(b)
+        except Exception:
+            continue
+        if b in world.GYM_BY_ID and b not in out:
+            out.append(b)
+    return sorted(out)
+
+
+def set_area(data, aid, spawn=None):
+    """切换当前区域：同步模块级地图镜像，并把玩家放到目标格。"""
+    global AREA_ID, MAP_ROWS, EVENTS, NPCS, MAP_W, MAP_H
+    if aid not in world.AREAS:
+        aid = world.START_AREA
+    AREA_ID = aid
+    info = world.area(aid)
+    MAP_ROWS = info["rows"]
+    EVENTS = info["events"]
+    NPCS = info["npcs"]
+    MAP_H = len(MAP_ROWS)
+    MAP_W = len(MAP_ROWS[0]) if MAP_ROWS else 0
+    data["area"] = aid
+    if spawn is not None:
+        data["x"], data["y"] = int(spawn[0]), int(spawn[1])
+        return aid
+    x, y = int(data.get("x", 0)), int(data.get("y", 0))
+    if not (0 <= y < MAP_H and 0 <= x < MAP_W) or MAP_ROWS[y][x] in SOLID:
+        data["x"], data["y"] = 20, 8
+    return aid
+
+
+def _opponent_deck(power):
+    """对手卡组按强度递增：路人 < 道馆 < 训练师 < 冠军"""
+    power = int(power or 1)
+    rival = cd.RIVAL_DECK()
+    boss = cd.BOSS_DECK()
+    if power <= 2:
+        return rival
+    if power <= 5:
+        strong = [c for c in boss if c.kind == "怪兽" and c.atk >= 2400]
+        k = min(len(strong), power)
+        return strong[:k] + rival[:40 - k]
+    deck = list(boss)
+    if power >= 9:
+        for nm in ("青眼白龙", "混沌战士", "黑魔术师", "真红眼黑龙"):
+            try:
+                deck.append(cd.Card(nm))
+            except Exception:
+                pass
+    return deck
+
+
+# 常驻在售基础卡（其余货架每次进店从全卡池刷新）
 # 常驻在售基础卡（其余货架每次进店从全卡池刷新）
 MAX_DECK = 60        # 卡组张数上限
 MAX_SAME = 3         # 同名卡上限
@@ -153,6 +167,11 @@ def _sanitize(data):
     data["extra"] = extra
     data["deck"] = _cap_deck(deck)
     data["collection"] = col
+    # 多区域世界 / 徽章：老存档缺字段时补默认值，已有徽章绝不丢
+    if data.get("area") not in world.AREAS:
+        data["area"] = world.START_AREA
+    data["badges"] = current_badges(data)
+    data.setdefault("champion_clear", False)
     return _repair_lost_cards(data)
 
 
@@ -198,6 +217,9 @@ def load_save():
             d.setdefault("wins", 0)
             d.setdefault("coins", 300)
             d.setdefault("extra", [])
+            d.setdefault("area", world.START_AREA)
+            d.setdefault("badges", [])
+            d.setdefault("champion_clear", False)
             return _sanitize(d)
         except Exception:
             pass
@@ -266,10 +288,14 @@ class Game(object):
         self.screen = pygame.display.set_mode((WIN_W, WIN_H))
         self.logic = pygame.Surface((LOGIC_W, LOGIC_H))
         self.fonts = battle.get_fonts()
-        self.tiles = sprites.build_tiles()
+        self.tiles = gfx.build_ground()
+        self.blend = gfx.build_blend()
+        self.objects = gfx.build_objects()
+        self.noise = gfx.build_noise()
         self.player_frames = sprites.build_player_frames()
         self.npc_frames = sprites.build_npc_frames()
         self.data = load_save()
+        set_area(self.data, self.data.get("area") or world.START_AREA)
         self.px = self.data["x"]
         self.py = self.data["y"]
         self.facing = "down"
@@ -282,7 +308,8 @@ class Game(object):
         self.steps_since_enc = 0
         self.menu_open = False
         self.menu_cur = 0
-        self.menu_items = ["卡组编辑", "卡牌图鉴", "更新卡池", "卡图开关", "保存进度", "关闭"]
+        self.menu_items = ["卡组编辑", "卡牌图鉴", "徽章", "更新卡池", "卡图开关",
+                           "保存进度", "关闭"]
 
     # ---------- 绘制 ----------
     def cam(self):
@@ -300,41 +327,99 @@ class Game(object):
         return "#"
 
     def draw_map(self):
+        # 兼容外部构造的 Game 对象（自检脚本用 __new__ 手填字段）：缺层时懒补
+        for _attr, _builder in (("blend", gfx.build_blend),
+                                ("objects", gfx.build_objects),
+                                ("noise", gfx.build_noise)):
+            if not hasattr(self, _attr):
+                setattr(self, _attr, _builder())
         s = self.logic
         cx, cy = self.cam()
+        rows = MAP_ROWS
+        ncol = len(rows[0]) if rows else 0
+        nrow = len(rows)
         c0 = max(0, cx // TILE)
         r0 = max(0, cy // TILE)
-        for r in range(r0, min(len(MAP_ROWS), r0 + VIEW_ROWS + 2)):
-            for c in range(c0, min(len(MAP_ROWS[0]), c0 + VIEW_COLS + 2)):
-                ch = MAP_ROWS[r][c]
-                img_list = self.tiles.get(ch)
-                if img_list is None:
-                    img_list = self.tiles["."]
-                if isinstance(img_list, list):
-                    img = img_list[(r * 7 + c * 3) % len(img_list)]
-                else:
-                    img = img_list
-                s.blit(img, (c * TILE - cx, r * TILE - cy))
-        # 事件格标记（像素箭头，GBA 惯用的闪烁提示）
+        c1 = min(ncol, c0 + VIEW_COLS + 2)
+        r1 = min(nrow, r0 + VIEW_ROWS + 3)
+        wf = (pygame.time.get_ticks() // 320) % 4          # 水面波纹动画
+        # 1) 地表层 + 草地/土路/石板/水面的交界过渡
+        for r in range(r0, r1):
+            for c in range(c0, c1):
+                ch = rows[r][c]
+                lst = self.tiles.get(ch) or self.tiles["."]
+                base = gfx.base_of(ch)
+                img = lst[wf if base == "~" else (r * 7 + c * 3) % len(lst)]
+                ox, oy = c * TILE - cx, r * TILE - cy
+                s.blit(img, (ox, oy))
+                wm, hm = gfx.masks_at(rows, c, r)
+                if hm:
+                    e = self.blend.get(("h", base, hm))
+                    if e is not None:
+                        s.blit(e, (ox, oy))
+                if wm:
+                    e = self.blend.get(("w", base, wm))
+                    if e is not None:
+                        s.blit(e, (ox, oy))
+        # 2) 低频噪声层：跨格明暗起伏，压掉大面积纯色
+        nz = self.noise
+        ny = -(cy % 128)
+        while ny < LOGIC_H:
+            nx = -(cx % 128)
+            while nx < LOGIC_W:
+                s.blit(nz, (nx, ny))
+                nx += 128
+            ny += 128
+        # 3) 立体对象层：屋顶与树冠向上溢出一部分，压住上一格形成层次
+        for r in range(r0, r1):
+            for c in range(c0, c1):
+                ch = rows[r][c]
+                info = self.objects.get(ch)
+                if info is None:
+                    continue
+                # 双格宽建筑只在最左格绘制一次，避免相邻两格各画一栋
+                if ch in gfx.BUILDINGS and c > 0 and rows[r][c - 1] == ch:
+                    continue
+                vs = info["v"]
+                surf = vs[(r * 5 + c * 3) % len(vs)]
+                if surf is None:
+                    continue
+                s.blit(surf, (c * TILE - cx + info["ox"], r * TILE - cy + info["oy"]))
+        # 4) 事件格上的闪烁箭头（门牌位置）
         ph = (pygame.time.get_ticks() // 400) % 2
-        for (ex, ey), name in EVENTS.items():
+        for (ex, ey) in EVENTS:
             x, y = ex * TILE - cx, ey * TILE - cy
             col = C_GOLD if ph else (140, 110, 40)
             pygame.draw.polygon(s, col, [(x + 12, y + 8), (x + 20, y + 8), (x + 16, y + 14)])
-        # NPC
+        # 5) NPC
         for n in NPCS:
             img = self.npc_frames["down"][(pygame.time.get_ticks() // 500) % 2]
             s.blit(img, (n["x"] * TILE - cx + 4, n["y"] * TILE - cy - 2))
-        # 玩家
+        # 6) 玩家：落影 + 草地/土路上的踩踏碎屑
+        pxs = self.px * TILE - cx
+        pys = self.py * TILE - cy
+        shadow = pygame.Surface((22, 8), pygame.SRCALPHA)
+        pygame.draw.ellipse(shadow, (18, 34, 22, 96), pygame.Rect(0, 0, 22, 8))
+        s.blit(shadow, (pxs + 5, pys + 25))
+        stand = gfx.base_of(self.tile_at(self.px, self.py))
+        if stand in (",", ".", "G"):
+            t_now = pygame.time.get_ticks()
+            dust = (226, 212, 172) if stand == "." else ((112, 182, 104) if stand == "," else (72, 138, 76))
+            for i in range(3):
+                if (t_now // 150 + i) % 3 == 0:
+                    pygame.draw.rect(s, dust, pygame.Rect(pxs + 8 + i * 6, pys + 28 + (i % 2), 2, 1))
         frames = self.player_frames.get(self.facing, self.player_frames["down"])
         img = frames[self.step % 2]
-        s.blit(img, (self.px * TILE - cx + 4, self.py * TILE - cy - 2))
-        # 顶部 HUD
+        s.blit(img, (pxs + 4, pys - 2))
+        # 7) 顶部 HUD：徽章 / 金币 / 胜场 / 当前区域
         s.fill(C_DARK, (0, 0, LOGIC_W, 18))
         s.fill((72, 92, 124), (0, 17, LOGIC_W, 1))
-        battle._text(s, self.fonts[2], "胜利 %d" % self.data["wins"], 6, 3, C_GOLD)
-        battle._text(s, self.fonts[2], "金币 %d" % self.data["coins"], 90, 3, C_GOLD)
-        battle._text(s, self.fonts[2], "ESC 菜单  回车 对话", LOGIC_W - 130, 3, (170, 180, 200))
+        badges = current_badges(self.data)
+        battle._text(s, self.fonts[2], "徽章 %d/8" % len(badges), 6, 3, C_GOLD)
+        battle._text(s, self.fonts[2], "金币 %d" % self.data["coins"], 74, 3, C_GOLD)
+        battle._text(s, self.fonts[2], "胜场 %d" % self.data["wins"], 146, 3, C_GOLD)
+        battle._text(s, self.fonts[2], world.area(AREA_ID)["name"], 218, 3, (198, 226, 250))
+        battle._text(s, self.fonts[2], "ESC 菜单", LOGIC_W - 68, 3, (170, 180, 200))
         if self.flash > 0:
             veil = pygame.Surface((LOGIC_W, LOGIC_H), pygame.SRCALPHA)
             veil.fill((255, 255, 255, min(180, self.flash * 14)))
@@ -415,6 +500,15 @@ class Game(object):
                 return n
         return None
 
+    def npc_facing(self):
+        """面朝的那一格如果有 NPC，也能对话（NPC 本身站在不可通行的位置）"""
+        d = {"down": (0, 1), "up": (0, -1), "left": (-1, 0), "right": (1, 0)}
+        dx, dy = d.get(self.facing, (0, 1))
+        for n in NPCS:
+            if n["x"] == self.px + dx and n["y"] == self.py + dy:
+                return n
+        return None
+
     def try_move(self, dx, dy):
         self.facing = "down" if dy > 0 else ("up" if dy < 0 else ("left" if dx < 0 else "right"))
         nx, ny = self.px + dx, self.py + dy
@@ -423,6 +517,20 @@ class Game(object):
             return False
         if any(n["x"] == nx and n["y"] == ny for n in NPCS):
             return False
+        link = world.exit_at(AREA_ID, nx, ny)
+        if link is not None:
+            to_area, tx, ty, need = link
+            have = len(current_badges(self.data))
+            if need and have < need:
+                self.say(world.need_text(need, have))
+                return False
+            set_area(self.data, to_area, (tx, ty))
+            self.px, self.py = self.data["x"], self.data["y"]
+            self.step += 1
+            self.steps_since_enc = 0
+            write_save(self.data)
+            self.say(world.enter_text(to_area))
+            return True
         self.px, self.py = nx, ny
         self.step += 1
         self.data["x"], self.data["y"] = self.px, self.py
@@ -435,16 +543,20 @@ class Game(object):
         self.steps_since_enc += 1
         if self.steps_since_enc < 3:
             return
-        if random.random() < ENCOUNTER_RATE:
+        rate = world.area(AREA_ID).get("enc", ENCOUNTER_RATE)
+        if rate and random.random() < rate:
             self.steps_since_enc = 0
             self.start_duel("野性决斗者", "RIVAL", False)
 
-    def start_duel(self, name, deck_key, boss):
+    def start_duel(self, name, deck_key, boss, gym=None, champion=False):
         self.flash = 6
         self.render()
         pygame.time.wait(220)
         self.flash = 0
-        deck = cd.BOSS_DECK() if boss else cd.RIVAL_DECK()
+        power = world.opponent_power(deck_key)
+        if boss:
+            power = max(power, 6)
+        deck = _opponent_deck(power)
         mine = build_deck(self.data, boss)
         try:
             cardart.prefetch([c.name for c in mine] + [c.name for c in deck], limit=80)
@@ -463,12 +575,119 @@ class Game(object):
             self.data["wins"] += 1
             self.data["coins"] += gain
             write_save(self.data)
-            if boss:
+            if gym:
+                self._award_badge(gym, gain)
+            elif champion:
+                self._champion_settlement(gain)
+            elif boss:
                 self.show_text("击败了决斗王！获得 %d 金币。你就是新的传说！" % gain)
             else:
                 self.show_text("决斗胜利！获得 %d 金币。" % gain)
         else:
-            self.show_text("决斗失败……调整卡组再来一次吧。")
+            if gym:
+                g = world.gym_by_id(gym)
+                self.show_text("决斗失败……「%s」还在%s手里，调整卡组再来一次。"
+                               % (g["badge"], g["leader"]))
+            elif champion:
+                self.show_text("冠军 光 收起卡组：\"再来吧。冠军的门，永远为挑战者开着。\"")
+            else:
+                self.show_text("决斗失败……调整卡组再来一次吧。")
+
+    # ---------- 道馆 / 徽章 / 冠军之路 ----------
+    def _enter_gym(self, gid):
+        g = world.gym_by_id(gid)
+        if not g:
+            return
+        if gid in current_badges(self.data):
+            self.show_text("%s道馆。%s 点点头：\"徽章已经属于你了，随时再来切磋。\"" % (g["badge"], g["leader"]))
+            return
+        self.show_text("%s道馆。馆主 %s：\"%s\"" % (g["badge"], g["leader"], g["line"]))
+        self.start_duel(g["leader"], "GYM%d" % gid, False, gym=gid)
+
+    def _award_badge(self, gid, gain):
+        g = world.gym_by_id(gid)
+        badges = current_badges(self.data)
+        if gid not in badges:
+            badges.append(gid)
+        self.data["badges"] = sorted(badges)
+        write_save(self.data)
+        n = len(self.data["badges"])
+        tail = ("\n八枚徽章齐了！关卡镇北侧的冠军之门已经打开。" if n >= 8
+                else "\n徽章进度 %d/8。" % n)
+        self.show_text("战胜了%s！\n获得「%s」！（决斗奖励 %d 金币）%s"
+                       % (g["leader"], g["badge"], gain, tail))
+
+    def _challenge_champion(self):
+        if self.data.get("champion_clear"):
+            self.show_text("冠军 光 笑了：\"你已经是冠军了。想再来一场，我随时奉陪。\"")
+        self.start_duel("冠军 光", "CHAMP", True, champion=True)
+
+    def _champion_settlement(self, gain):
+        self.data["champion_clear"] = True
+        write_save(self.data)
+        self.show_text("冠军 光 收起最后一张卡：\"是我输了。\"\n"
+                       "—— 你成为了新的决斗冠军 ——\n"
+                       "徽章 %d/8　胜场 %d　金币 %d（冠军奖励 %d）"
+                       % (len(current_badges(self.data)), self.data["wins"],
+                          self.data["coins"], gain))
+
+    def open_badges(self):
+        """徽章一览：8 个道馆徽章的获得状态 + 冠军之路解锁条件"""
+        while True:
+            s = self.logic
+            badges = current_badges(self.data)
+            s.fill((16, 22, 40))
+            battle._text(s, self.fonts[1], "徽章一览", 16, 8, C_GOLD)
+            battle._text(s, self.fonts[2], "已获得 %d / 8" % len(badges), 108, 12, (198, 226, 250))
+            battle._text(s, self.fonts[2], "赢下道馆战获得徽章；集齐 8 枚即可进入冠军之路。",
+                         16, 30, (148, 168, 198))
+            cw, chh, gap = 104, 60, 8
+            x0, y0 = 16, 48
+            for i, g in enumerate(world.GYMS):
+                bx = x0 + (i % 4) * (cw + gap)
+                by = y0 + (i // 4) * (chh + gap)
+                got = g["id"] in badges
+                pygame.draw.polygon(s, (32, 46, 74) if got else (24, 28, 40),
+                                    battle._chamfer(bx, by, cw, chh, 5))
+                pygame.draw.polygon(s, (96, 132, 180) if got else (56, 64, 86),
+                                    battle._chamfer(bx, by, cw, chh, 5), 1)
+                cx_, cy_ = bx + 20, by + 22
+                if got:
+                    pygame.draw.circle(s, g["color"], (cx_, cy_), 11)
+                    pygame.draw.circle(s, tuple(min(255, v + 54) for v in g["color"]), (cx_, cy_), 8)
+                    pygame.draw.circle(s, (44, 40, 52), (cx_, cy_), 3)
+                else:
+                    pygame.draw.circle(s, (46, 50, 64), (cx_, cy_), 11)
+                    pygame.draw.circle(s, (66, 72, 90), (cx_, cy_), 8)
+                    battle._text(s, self.fonts[2], "?", cx_ - 3, cy_ - 7, (92, 100, 118))
+                battle._text(s, self.fonts[2], g["badge"], bx + 36, by + 10,
+                             C_TEXT if got else (118, 126, 146))
+                battle._text(s, self.fonts[2], g["leader"], bx + 36, by + 24,
+                             (160, 178, 202) if got else (86, 92, 110))
+                battle._text(s, self.fonts[2], "已获得" if got else "未获得", bx + 36, by + 38,
+                             (134, 216, 162) if got else (108, 114, 132))
+            yb = y0 + 2 * (chh + gap) + 4
+            ok = len(badges) >= 8
+            pygame.draw.polygon(s, (34, 50, 58) if ok else (26, 30, 40),
+                                battle._chamfer(16, yb, 448, 40, 6))
+            pygame.draw.polygon(s, (240, 200, 96) if ok else (70, 78, 96),
+                                battle._chamfer(16, yb, 448, 40, 6), 1)
+            battle._text(s, self.fonts[2],
+                         "冠军之路：%s" % ("已开启 —— 去关卡镇北侧的冠军之门" if ok
+                                          else "需集齐 8 枚徽章（当前 %d 枚）" % len(badges)),
+                         28, yb + 6, (250, 226, 150) if ok else (142, 150, 170))
+            battle._text(s, self.fonts[2],
+                         "8 枚徽章 = 道馆全通，才能挑战冠军之路尽头的冠军",
+                         28, yb + 22, (140, 152, 176))
+            battle._text(s, self.fonts[2], "回车 / ESC 返回", LOGIC_W - 132, LOGIC_H - 18,
+                         (150, 160, 180))
+            self.present()
+            key = self.wait_key()
+            if key is None:
+                return
+            if key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_ESCAPE,
+                       pygame.K_0, pygame.K_SPACE):
+                return
 
     def shop_stock(self):
         """货架：基础卡常驻 + 按胜场解锁星级从全卡池随机"""
@@ -841,6 +1060,8 @@ class Game(object):
                                 self.open_deck_editor()
                             elif sel == "卡牌图鉴":
                                 self.open_codex()
+                            elif sel == "徽章":
+                                self.open_badges()
                             elif sel == "卡图开关":
                                 on = sprites.use_card_art(not sprites.CARD_ART)
                                 self.show_text("卡图已切换为：%s" % ("官方卡图" if on else "像素风"))
@@ -861,16 +1082,23 @@ class Game(object):
                         self.menu_cur = 0
                         continue
                     if ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
-                        n = self.npc_here()
+                        n = self.npc_here() or self.npc_facing()
                         if n:
                             self.show_text("%s：%s" % (n["name"], n["line"]))
-                            self.start_duel(n["name"], n["deck"], False)
+                            if n.get("deck"):
+                                self.start_duel(n["name"], n["deck"], False)
                         else:
                             ev_name = EVENTS.get((self.px, self.py))
                             if ev_name == "shop":
                                 self.open_shop()
                             elif ev_name == "inn":
                                 self.open_inn()
+                            elif ev_name and ev_name.startswith("house:"):
+                                self.show_text("屋里飘出饭菜的香气。主人笑着说：\n\"旅行者，路上小心。\"")
+                            elif ev_name and ev_name.startswith("gym:"):
+                                self._enter_gym(int(ev_name.split(":")[1]))
+                            elif ev_name == "champion":
+                                self._challenge_champion()
                             elif ev_name == "boss":
                                 self.show_text("决斗王的城堡。挑战最强决斗者，准备好了吗？")
                                 self.start_duel("决斗王", "BOSS", True)
@@ -902,14 +1130,25 @@ class Game(object):
 
     def tile_hint(self):
         ch = self.tile_at(self.px, self.py)
-        return {
-            "G": "草丛沙沙作响……随时可能遇到决斗者。",
-            "T": "一棵大树。",
-            "#": "墙壁。",
-            "S": "卡店，门口按回车进入。",
-            "H": "旅馆，门口按回车进入。",
-            "B": "决斗王的城堡。",
-        }.get(ch, "空旷的广场。往草地走走吧。")
+        if ch in world.EXIT_CHARS:
+            return "路口立着木牌：走出去就是相邻区域。"
+        hints = {
+            "G": "深草丛沙沙作响……随时会跳出决斗者。",
+            "T": "一棵大树，树影很重。",
+            "#": "岩壁，过不去。",
+            "~": "水面泛着波纹，游不过去。",
+            "F": "木栅栏，挡住了去路。",
+            "f": "野花在风里点着头。",
+            "P": "石板路，踩上去很稳。",
+            "R": "冠军之路的岩地，脚步声会回响。",
+            "S": "卡店，门前按回车进入。",
+            "H": "旅馆，门前按回车休息。",
+            "M": "民居，门前按回车看看。",
+            "Y": "道馆，门前按回车挑战馆主。",
+            "C": "冠军之门，集齐 8 枚徽章才会打开。",
+            "o": "石灯静静地亮着。",
+        }
+        return hints.get(ch, "这里是%s。" % world.area(AREA_ID)["name"])
 
 
 _INSTANCE_LOCK = None
@@ -986,8 +1225,9 @@ def main():
         cardart.prefetch([c.name for c in build_deck(game.data)], limit=60)
     except Exception:
         pass
-    game.show_text("欢迎来到决斗之镇！方向键移动，到蓝顶房子前按回车进卡店，"
-                   "红顶房子是旅馆，草地会遇到决斗者，城堡里是决斗王。")
+    game.show_text("欢迎来到决斗之镇！方向键移动、回车对话或进门、ESC 打开菜单。\n"
+                   "沿东边的一号道路可以走到湖畔镇，镇上各有道馆。\n"
+                   "集齐 8 枚徽章，才能推开关卡镇北侧的冠军之门。")
     game.run()
 
 
