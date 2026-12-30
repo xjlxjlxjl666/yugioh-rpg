@@ -166,6 +166,7 @@ python main_new.py
 | data/art_missing.json | 官方卡图确认缺失的卡片 ID 判据 |
 | data/card_cache.json | 卡牌信息本地缓存（运行时生成，不入库） |
 | YGO_RPG.spec | PyInstaller 打包配置 |
+| CHANGELOG.md | 逐条改动记录（版本 / 影响文件 / 验收结果）|
 
 ## 打包成 exe
 
@@ -175,6 +176,15 @@ python -m PyInstaller YGO_RPG.spec --noconfirm --clean
 ```
 
 产物为 `dist/YGO_RPG.exe`，双击即可运行。spec 会自动把 `data/card_ids.json`、`data/spelltrap.json`、`data/art_missing.json` 与已下载的卡图缓存一起打包，因此生成的 exe 离线也带全量卡池；若本地还没有缓存，先跑一次 `python -c "import cards; cards.sync()"` 再打包。
+
+## 更新日志
+
+每一项改动做了什么、影响哪些文件、验收结果如何，完整记录见 **[CHANGELOG.md](CHANGELOG.md)**。
+
+| 版本 | 要点 |
+| --- | --- |
+| v1.4.0 | 魔法 / 陷阱官方卡图、7 张陷阱卡体系、战斗逃跑、卡池判据纠正（6301 张）、单实例防多开、一只怪兽一回合一次攻击、卡组编辑与卡仓、主角画风 v3 |
+| v1.3.0 | 5 格怪兽区、全屏大卡详情 |
 
 ## 许可证
 
