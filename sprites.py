@@ -7,6 +7,8 @@
 import random
 import pygame
 
+import tileset
+
 MAGENTA = (255, 0, 255)
 
 def _px(surf, x, y, color):
@@ -854,18 +856,8 @@ def _tile_castle():
     return s
 
 def build_tiles():
-    tiles = {
-        '#': _tile_wall(),
-        '.': [_tile_floor(v) for v in range(4)],
-        'G': [_tile_grass(v) for v in range(4)],
-        'T': _tile_tree(),
-        'S': _tile_house((70, 140, 220), (238, 228, 210), (120, 180, 250), (150, 100, 60), (240, 220, 120)),
-        'H': _tile_house((216, 96, 96), (240, 220, 190), (255, 160, 140), (110, 80, 60), (255, 230, 150)),
-        'N': _tile_house((140, 90, 190), (210, 205, 215), (170, 130, 220), (80, 70, 90), (150, 220, 255)),
-        'B': _tile_castle(),
-        'F': [_tile_grass(v) for v in range(2)],
-    }
-    return tiles
+    """地图瓦片统一由 tileset 程序化生成：草地/土路/水面/树木/栅栏/建筑立面。"""
+    return tileset.build_tiles()
 
 def _base_sheet():
     s = pygame.Surface((24, 32))
