@@ -4,10 +4,14 @@
 - 每只怪兽用 16x16 字符模板放大为 96x96 像素精灵，眼睛/角/翅膀/配色可辨识
 - 地图 tile：砖墙、木地板、草花、树冠层次、精致房屋、城堡
 """
+import base64
+import io
 import random
+
 import pygame
 
 import tileset
+import hero_raye_data
 
 MAGENTA = (255, 0, 255)
 
@@ -865,273 +869,766 @@ def _base_sheet():
     s.fill(MAGENTA)
     return s
 
-# ================= 主角形象（v3 重绘：干净轮廓 + 明暗分层 + 服装细节） =================
-H_SKIN = (246, 209, 168)
-H_SKIN_D = (204, 156, 122)
-H_HAIR = (158, 54, 88)
-H_HAIR_D = (104, 30, 58)
-H_HAIR_H = (208, 96, 128)
-H_COAT = (46, 64, 134)
-H_COAT_D = (26, 38, 92)
-H_COAT_L = (82, 108, 180)
-H_SHIRT = (238, 240, 246)
-H_PANT = (46, 52, 80)
-H_PANT_D = (32, 36, 58)
-H_SHOE = (50, 42, 58)
-H_SHOE_L = (86, 76, 96)
-H_BELT = (28, 26, 36)
-H_GOLD = (255, 206, 92)
-H_INK = (24, 18, 32)
+# ================= 主角形象（v4：火红叶绿式 Q 版精细像素，32x40，四向各 3 帧） =================
+# 结构：脑袋约占身高 45%，1px 深描边 + 双色分层阴影 + 高光 + 决斗盘细节；
+# 每个方向都有「站立 / 左脚 / 右脚」三帧，配合 main_new 的滑行补间做两拍步态。
+HP_INK = (18, 14, 24)
+HP_HAIR = (56, 42, 66)
+HP_HAIR_D = (32, 22, 38)
+HP_HAIR_H = (104, 82, 116)
+HP_SPIKE = (198, 58, 92)
+HP_SPIKE_D = (138, 34, 62)
+HP_SPIKE_H = (222, 104, 132)
+HP_BANG = (250, 208, 96)
+HP_BANG_D = (204, 156, 56)
+HP_SKIN = (248, 213, 172)
+HP_SKIN_D = (204, 154, 118)
+HP_SKIN_L = (255, 238, 214)
+HP_EYE_W = (250, 250, 254)
+HP_EYE = (36, 50, 96)
+HP_MOUTH = (178, 92, 92)
+HP_COAT = (58, 88, 190)
+HP_COAT_L = (110, 148, 232)
+HP_COAT_D = (32, 52, 124)
+HP_SHIRT = (238, 240, 248)
+HP_PANT = (44, 50, 78)
+HP_PANT_D = (28, 32, 56)
+HP_SHOE = (176, 62, 56)
+HP_SHOE_D = (124, 40, 38)
+HP_BELT = (30, 26, 36)
+HP_GOLD = (255, 204, 88)
+HP_DISK = (62, 66, 80)
+HP_DISK_L = (128, 136, 156)
+
+HERO_W, HERO_H = 32, 40
 
 
 def _hero_sheet():
-    return pygame.Surface((24, 32), pygame.SRCALPHA)
+    return pygame.Surface((HERO_W, HERO_H), pygame.SRCALPHA)
 
 
 def _hero_outline(surf):
-    """补 1px 深色描边：让主角在草地图上轮廓清晰、不糊成一团"""
+    """8 邻域补 1px 深色描边：主角在草地/土路/水岸上轮廓一律清晰"""
     w, h = surf.get_size()
     src = surf.copy()
     for y in range(h):
         for x in range(w):
             if src.get_at((x, y)).a > 0:
                 continue
-            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1),
+                           (1, 1), (-1, -1), (1, -1), (-1, 1)):
                 nx, ny = x + dx, y + dy
                 if 0 <= nx < w and 0 <= ny < h and src.get_at((nx, ny)).a > 0:
-                    surf.set_at((x, y), (H_INK[0], H_INK[1], H_INK[2], 255))
+                    surf.set_at((x, y), HP_INK + (255,))
                     break
     return surf
 
 
-def _hero_hair(s, cx_shift=0):
-    """尖刺发：深色底 → 主色 → 高光，三段层次"""
-    # 后脑发团
-    _rect(s, 4 + cx_shift, 6, 16, 8, H_HAIR_D)
-    _rect(s, 3 + cx_shift, 10, 2, 5, H_HAIR_D)
-    _rect(s, 19 + cx_shift, 10, 2, 5, H_HAIR_D)
-    # 尖刺（深色描边层）
-    for (x, y, w, h) in ((10, 0, 4, 5), (6, 2, 3, 4), (15, 2, 3, 4), (3, 4, 3, 4), (18, 4, 3, 4)):
-        _rect(s, x + cx_shift, y, w, h, H_HAIR_D)
-    # 主色发块
-    _rect(s, 5 + cx_shift, 4, 14, 6, H_HAIR)
-    _rect(s, 4 + cx_shift, 7, 16, 3, H_HAIR)
-    # 顶部高光
-    _rect(s, 8 + cx_shift, 3, 5, 1, H_HAIR_H)
-    _rect(s, 6 + cx_shift, 4, 2, 2, H_HAIR_H)
-    _px(s, 14 + cx_shift, 4, H_HAIR_H)
-    # 金色发饰（游戏王元素，克制到 2px）
-    _px(s, 4 + cx_shift, 8, H_GOLD)
-    _px(s, 19 + cx_shift, 8, H_GOLD)
+def _rows(s, spans, color):
+    """按行区间铺色：用来画圆润的头部轮廓"""
+    for y, x0, x1 in spans:
+        _rect(s, x0, y, x1 - x0 + 1, 1, color)
 
 
-def _hero_body(s, step, back=False):
-    """身体：外套 + 内衬 + 腰带 + 长裤 + 皮鞋；走路帧手臂与腿交替"""
-    # 脖子
-    _rect(s, 10, 15, 4, 2, H_SKIN_D)
-    # 外套主体
-    _rect(s, 5, 17, 14, 7, H_COAT)
-    _rect(s, 5, 17, 14, 2, H_COAT_L)                 # 肩线高光
-    _rect(s, 4, 18, 1, 5, H_COAT_D)                  # 左侧暗部
-    _rect(s, 19, 18, 1, 5, H_COAT_D)                 # 右侧暗部
-    if not back:
-        # 前襟：白色内衬 + 领口
-        _rect(s, 9, 17, 2, 3, H_COAT_L)
-        _rect(s, 13, 17, 2, 3, H_COAT_L)
-        _rect(s, 11, 18, 2, 4, H_SHIRT)
-        _rect(s, 11, 18, 2, 1, (206, 210, 220))
+def _chunk_spike(s, cx, y_top, y_base, w_base, col, tip=None, tip_col=None):
+    """厚实发尖：从 3px 宽起步，每行 +1 直到 w_base，尖端只收 2~3px（不做针状天线）"""
+    h = max(1, y_base - y_top)
+    for i in range(h + 1):
+        w = 3 + int(round((w_base - 3) * (float(i) / h)))
+        w = max(3, min(w_base, w))
+        x0 = int(round(cx - w / 2.0))
+        c = tip_col if (tip is not None and i < tip) else col
+        _rect(s, x0, y_top + i, w, 1, c)
+
+
+def _hero_head_front(s):
+    # —— 脸（圆下巴，逐行收窄）——
+    _rows(s, ((10, 13, 19), (11, 12, 20), (12, 11, 21), (13, 10, 22)), HP_SKIN)
+    _rect(s, 9, 14, 15, 6, HP_SKIN)                  # y14..19 主体
+    _rows(s, ((20, 9, 23), (21, 10, 22), (22, 11, 21), (23, 13, 19)), HP_SKIN)
+    _rect(s, 11, 13, 10, 1, HP_SKIN_L)               # 额头高光
+    _rect(s, 21, 15, 2, 6, HP_SKIN_D)                # 右颊阴影
+    _rect(s, 9, 17, 1, 3, HP_SKIN_D)                 # 左颊阴影
+    # —— 头发：整块圆发 + 三束厚发尖 + 两侧鬓发 ——
+    _rows(s, ((3, 13, 19), (4, 11, 21), (5, 10, 22), (6, 9, 23), (7, 8, 24)), HP_HAIR)
+    _rect(s, 8, 8, 17, 5, HP_HAIR)                   # y8..12 覆盖额头
+    _chunk_spike(s, 11, 2, 6, 5, HP_HAIR, 1, HP_SPIKE)
+    _chunk_spike(s, 16, 0, 6, 6, HP_HAIR, 2, HP_SPIKE)
+    _chunk_spike(s, 21, 2, 6, 5, HP_HAIR, 1, HP_SPIKE)
+    _rect(s, 4, 10, 4, 3, HP_HAIR)                   # 左鬓外扫
+    _px(s, 3, 10, HP_SPIKE_D); _px(s, 4, 9, HP_SPIKE)
+    _rect(s, 24, 10, 4, 3, HP_HAIR)                  # 右鬓外扫
+    _px(s, 27, 10, HP_SPIKE_D); _px(s, 26, 9, HP_SPIKE)
+    # 发丝层次：顶部高光 + 侧面暗光 + 洋红发片
+    _rect(s, 11, 4, 7, 1, HP_HAIR_H)
+    _rect(s, 8, 7, 2, 5, HP_HAIR_D)
+    _rect(s, 23, 7, 2, 5, HP_HAIR_D)
+    _rect(s, 22, 9, 1, 4, HP_SPIKE_D)
+    _rect(s, 9, 9, 1, 3, HP_SPIKE_D)
+    # 前额锯齿刘海（露出眉与额角）
+    _rect(s, 12, 13, 2, 1, HP_HAIR_D)
+    _rect(s, 17, 13, 2, 1, HP_HAIR_D)
+    _px(s, 15, 13, HP_HAIR_D); _px(s, 16, 13, HP_HAIR_D)
+    _rect(s, 8, 13, 2, 4, HP_HAIR)                   # 左右鬓角垂发
+    _rect(s, 23, 13, 2, 4, HP_HAIR)
+    # —— 金色垂发（游戏王标志性刘海）——
+    _rect(s, 10, 14, 2, 5, HP_BANG)
+    _px(s, 10, 19, HP_BANG_D); _px(s, 11, 18, HP_BANG_D)
+    _rect(s, 21, 14, 2, 5, HP_BANG)
+    _px(s, 21, 19, HP_BANG_D); _px(s, 20, 18, HP_BANG_D)
+    # —— 眉 / 眼 / 鼻 / 嘴 ——
+    _rect(s, 11, 14, 3, 1, HP_HAIR_D)
+    _rect(s, 18, 14, 3, 1, HP_HAIR_D)
+    _rect(s, 11, 15, 4, 4, HP_EYE_W)
+    _rect(s, 12, 16, 2, 3, HP_EYE)
+    _px(s, 12, 16, (255, 255, 255))
+    _px(s, 13, 18, (140, 190, 250))
+    _rect(s, 17, 15, 4, 4, HP_EYE_W)
+    _rect(s, 18, 16, 2, 3, HP_EYE)
+    _px(s, 18, 16, (255, 255, 255))
+    _px(s, 19, 18, (140, 190, 250))
+    _px(s, 15, 19, HP_SKIN_D); _px(s, 16, 19, HP_SKIN_D)
+    _rect(s, 14, 21, 4, 1, HP_MOUTH)
+
+
+def _hero_head_back(s):
+    # 后脑：头发盖到颈根，只露一小块颈后皮肤
+    _rect(s, 15, 19, 2, 3, HP_SKIN_D)
+    _rows(s, ((3, 13, 19), (4, 11, 21), (5, 10, 22), (6, 9, 23), (7, 8, 24)), HP_HAIR)
+    _rect(s, 8, 8, 17, 9, HP_HAIR)                   # y8..16 后脑大块
+    _rows(s, ((17, 9, 23), (18, 10, 22), (19, 11, 21)), HP_HAIR)
+    _chunk_spike(s, 11, 2, 6, 5, HP_HAIR, 1, HP_SPIKE)
+    _chunk_spike(s, 16, 0, 6, 6, HP_HAIR, 2, HP_SPIKE)
+    _chunk_spike(s, 21, 2, 6, 5, HP_HAIR, 1, HP_SPIKE)
+    _rect(s, 4, 10, 4, 3, HP_HAIR)
+    _rect(s, 24, 10, 4, 3, HP_HAIR)
+    _px(s, 3, 10, HP_SPIKE_D); _px(s, 27, 10, HP_SPIKE_D)
+    # 发流：两道高光 + 中缝 + 洋红发片
+    _rect(s, 11, 5, 7, 1, HP_HAIR_H)
+    _rect(s, 12, 9, 6, 1, HP_HAIR_H)
+    _rect(s, 15, 7, 1, 8, HP_HAIR_D)
+    _rect(s, 10, 12, 2, 4, HP_SPIKE_D)
+    _rect(s, 20, 12, 2, 4, HP_SPIKE_D)
+    _rect(s, 12, 16, 8, 2, HP_HAIR_D)                # 发尾
+
+
+def _hero_head_side(s):
+    """朝右半侧脸：后脑厚发 + 单眼 + 前额金刘海（脸放大，发在后，轮廓干净）"""
+    # 1) 后脑头发（只占后半颗头）
+    _rows(s, ((4, 14, 19), (5, 12, 20), (6, 10, 21), (7, 9, 21), (8, 9, 21),
+              (9, 8, 21), (10, 8, 21), (11, 8, 20), (12, 8, 19), (13, 8, 18),
+              (14, 9, 17)), HP_HAIR)
+    _chunk_spike(s, 12, 0, 5, 6, HP_HAIR, 2, HP_SPIKE)
+    _chunk_spike(s, 17, 2, 6, 5, HP_HAIR, 1, HP_SPIKE)
+    _rect(s, 5, 9, 4, 3, HP_HAIR)                    # 后脑外扫
+    _px(s, 4, 9, HP_SPIKE_D); _px(s, 5, 8, HP_SPIKE)
+    _rect(s, 11, 5, 6, 1, HP_HAIR_H)                 # 顶部高光
+    _rect(s, 8, 8, 2, 4, HP_HAIR_D)                  # 后脑暗部
+    # 2) 侧脸：压在头发前面，额、鼻、颌都清晰
+    _rows(s, ((11, 17, 22), (12, 15, 23), (13, 14, 23), (14, 13, 23),
+              (15, 13, 23), (16, 13, 23), (17, 13, 23), (18, 13, 23),
+              (19, 13, 23), (20, 13, 23), (21, 14, 22), (22, 16, 20)), HP_SKIN)
+    _rect(s, 18, 12, 4, 1, HP_SKIN_L)                # 额角高光
+    _rect(s, 21, 19, 2, 3, HP_SKIN_D)                # 下颌阴影
+    _px(s, 24, 17, HP_SKIN_D); _px(s, 25, 17, HP_SKIN_D)   # 鼻尖
+    _px(s, 24, 18, HP_SKIN_D)
+    _rect(s, 14, 18, 1, 3, HP_SKIN_D)                # 耳
+    # 3) 发际线压边 + 金色碎发（只压前额一窄条）
+    _rows(s, ((12, 14, 19), (13, 14, 17), (14, 15, 16)), HP_HAIR)
+    _rect(s, 19, 12, 3, 1, HP_BANG)
+    _rect(s, 21, 13, 2, 5, HP_BANG)                  # 脸前缘金发
+    _px(s, 21, 18, HP_BANG_D); _px(s, 22, 17, HP_BANG_D)
+    _px(s, 20, 14, HP_BANG_D)
+    # 4) 眉 / 单眼 / 嘴
+    _rect(s, 17, 14, 4, 1, HP_HAIR_D)
+    _rect(s, 18, 15, 4, 4, HP_EYE_W)
+    _rect(s, 19, 16, 2, 3, HP_EYE)
+    _px(s, 19, 16, (255, 255, 255))
+    _px(s, 20, 18, (140, 190, 250))
+    _rect(s, 20, 21, 2, 1, HP_MOUTH)
+
+
+def _hero_legs_front(s, step):
+    lx, rx, lo, ro = 11, 17, 0, 0
+    if step == 1:
+        lx, rx, lo, ro = 10, 18, 0, 1
+    elif step == 2:
+        lx, rx, lo, ro = 12, 16, 1, 0
+    _rect(s, lx, 34, 4, 3 - lo, HP_PANT)
+    _rect(s, rx, 34, 4, 3 - ro, HP_PANT)
+    _rect(s, lx, 36 - lo, 6, 2, HP_SHOE)
+    _rect(s, rx, 36 - ro, 6, 2, HP_SHOE)
+    _rect(s, lx, 36 - lo, 6, 1, (216, 96, 88))
+    _rect(s, rx, 36 - ro, 6, 1, (216, 96, 88))
+    _rect(s, lx, 38 - lo, 6, 1, HP_SHOE_D)
+    _rect(s, rx, 38 - ro, 6, 1, HP_SHOE_D)
+
+
+def _hero_body_front(s, step):
+    """正面躯干：外套 + 白衬 + 决斗盘 + 千年积木吊坠 + 腰带 + 双腿两拍"""
+    _rect(s, 14, 23, 4, 2, HP_SKIN_D)                # 脖子
+    _rect(s, 9, 24, 14, 9, HP_COAT)
+    _rect(s, 10, 24, 12, 1, HP_COAT_L)               # 肩线
+    _rect(s, 9, 25, 1, 7, HP_COAT_D)
+    _rect(s, 22, 25, 1, 7, HP_COAT_D)
+    _rect(s, 12, 24, 8, 2, HP_COAT_D)                # 翻领
+    _rect(s, 14, 24, 4, 1, HP_SHIRT)
+    _rect(s, 15, 25, 2, 6, HP_SHIRT)                 # 内衬
+    _rect(s, 15, 26, 1, 4, (210, 214, 228))
+    # 千年积木：倒三角金坠 + 深色内凹
+    _rect(s, 14, 25, 4, 1, HP_GOLD)
+    _rect(s, 14, 26, 4, 1, HP_BANG_D)
+    _rect(s, 15, 27, 2, 1, HP_GOLD)
+    _px(s, 15, 28, HP_GOLD)
+    al = 1 if step == 1 else 0
+    ar = 1 if step == 2 else 0
+    _rect(s, 6, 25 - al, 3, 7, HP_COAT)              # 手臂
+    _rect(s, 6, 25 - al, 1, 7, HP_COAT_D)
+    _rect(s, 7, 31 - al, 2, 1, HP_SKIN)
+    _rect(s, 23, 25 - ar, 3, 7, HP_COAT)
+    _rect(s, 25, 25 - ar, 1, 7, HP_COAT_D)
+    _rect(s, 24, 31 - ar, 2, 1, HP_SKIN)
+    # 决斗盘（左前臂）：深灰主体 + 金边指示灯
+    _rect(s, 4, 27, 3, 5, HP_DISK)
+    _rect(s, 4, 27, 3, 1, HP_DISK_L)
+    _px(s, 5, 29, HP_GOLD); _px(s, 6, 30, HP_GOLD)
+    _rect(s, 9, 31, 14, 2, HP_BELT)                  # 腰带
+    _rect(s, 15, 31, 2, 2, HP_GOLD)                  # 带扣
+    _rect(s, 9, 33, 14, 1, HP_COAT_D)                # 下摆
+    _hero_legs_front(s, step)
+
+
+def _hero_body_back(s, step):
+    _rect(s, 14, 23, 4, 2, HP_SKIN_D)
+    _rect(s, 9, 24, 14, 9, HP_COAT)
+    _rect(s, 10, 24, 12, 1, HP_COAT_L)
+    _rect(s, 9, 25, 1, 7, HP_COAT_D)
+    _rect(s, 22, 25, 1, 7, HP_COAT_D)
+    _rect(s, 15, 25, 2, 6, HP_COAT_D)                # 背缝
+    _rect(s, 11, 26, 8, 1, HP_COAT_L)
+    _rect(s, 12, 24, 8, 1, HP_COAT_D)                # 后领
+    al = 1 if step == 1 else 0
+    ar = 1 if step == 2 else 0
+    _rect(s, 6, 25 - al, 3, 7, HP_COAT_D)
+    _rect(s, 23, 25 - ar, 3, 7, HP_COAT_D)
+    _rect(s, 7, 31 - al, 2, 1, HP_SKIN_D)
+    _rect(s, 24, 31 - ar, 2, 1, HP_SKIN_D)
+    _rect(s, 3, 27, 3, 5, HP_DISK)                   # 决斗盘背面
+    _rect(s, 3, 27, 3, 1, HP_DISK_L)
+    _rect(s, 9, 31, 14, 2, HP_BELT)
+    _rect(s, 9, 33, 14, 1, HP_COAT_D)
+    lx, rx, lo, ro = 11, 17, 0, 0
+    if step == 1:
+        lx, rx, lo, ro = 10, 18, 0, 1
+    elif step == 2:
+        lx, rx, lo, ro = 12, 16, 1, 0
+    _rect(s, lx, 34, 4, 3 - lo, HP_PANT_D)
+    _rect(s, rx, 34, 4, 3 - ro, HP_PANT_D)
+    _rect(s, lx, 36 - lo, 6, 2, HP_SHOE_D)
+    _rect(s, rx, 36 - ro, 6, 2, HP_SHOE_D)
+    _rect(s, lx, 38 - lo, 6, 1, HP_BELT)
+    _rect(s, rx, 38 - ro, 6, 1, HP_BELT)
+
+
+def _hero_body_side(s, step):
+    _rect(s, 13, 23, 4, 2, HP_SKIN_D)
+    _rect(s, 10, 24, 11, 9, HP_COAT)
+    _rect(s, 10, 24, 11, 1, HP_COAT_L)
+    _rect(s, 10, 25, 1, 7, HP_COAT_D)
+    _rect(s, 20, 25, 1, 7, HP_COAT_L)
+    _rect(s, 14, 25, 2, 6, HP_SHIRT)                 # 前襟
+    _px(s, 14, 25, HP_GOLD)                          # 积木一角
+    ao = 1 if step == 1 else 0
+    _rect(s, 16, 25 - ao, 3, 7, HP_COAT)             # 近侧手臂
+    _rect(s, 16, 25 - ao, 3, 1, HP_COAT_L)
+    _rect(s, 17, 31 - ao, 2, 1, HP_SKIN)
+    _rect(s, 14, 28, 4, 3, HP_DISK)                  # 决斗盘
+    _rect(s, 14, 28, 4, 1, HP_DISK_L)
+    _px(s, 15, 29, HP_GOLD)
+    _rect(s, 10, 31, 11, 2, HP_BELT)
+    _px(s, 14, 31, HP_GOLD)
+    _rect(s, 10, 33, 11, 1, HP_COAT_D)
+    if step == 1:
+        nx, fx, no, fo = 17, 10, 0, 1
+    elif step == 2:
+        nx, fx, no, fo = 15, 11, 1, 0
     else:
-        # 背面：中缝 + 后领
-        _rect(s, 11, 17, 2, 7, H_COAT_D)
-        _rect(s, 9, 17, 6, 1, H_COAT_D)
-    # 手臂（走路摆幅）
-    off = 0 if step == 0 else 1
-    _rect(s, 3, 18 - off, 2, 5, H_COAT_D)
-    _rect(s, 19, 18 + off // 1, 2, 5, H_COAT_D)
-    _px(s, 3, 23 - off, H_SKIN)                      # 左手
-    _px(s, 20, 23 + (0 if step == 0 else 0), H_SKIN)  # 右手
-    # 腰带
-    _rect(s, 5, 24, 14, 2, H_BELT)
-    _rect(s, 11, 24, 2, 2, H_GOLD)
-    # 下摆与长裤
-    _rect(s, 6, 26, 12, 2, H_COAT_D)
-    # 腿与鞋
-    if step == 0:
-        _rect(s, 7, 28, 4, 3, H_PANT)
-        _rect(s, 13, 28, 4, 3, H_PANT)
-        _rect(s, 6, 30, 5, 2, H_SHOE)
-        _rect(s, 13, 30, 5, 2, H_SHOE)
-        _rect(s, 6, 30, 5, 1, H_SHOE_L)
-        _rect(s, 13, 30, 5, 1, H_SHOE_L)
-    else:
-        _rect(s, 5, 28, 4, 3, H_PANT)
-        _rect(s, 15, 28, 4, 3, H_PANT)
-        _rect(s, 4, 30, 5, 2, H_SHOE)
-        _rect(s, 15, 30, 5, 2, H_SHOE)
-        _rect(s, 4, 30, 5, 1, H_SHOE_L)
-        _rect(s, 15, 30, 5, 1, H_SHOE_L)
-        _px(s, 9, 27, H_PANT_D)
-    return s
+        nx, fx, no, fo = 16, 11, 0, 0
+    _rect(s, fx, 34, 4, 3 - fo, HP_PANT_D)
+    _rect(s, nx, 34, 4, 3 - no, HP_PANT)
+    _rect(s, fx, 36 - fo, 5, 2, HP_SHOE_D)
+    _rect(s, nx, 36 - no, 6, 2, HP_SHOE)
+    _rect(s, nx, 36 - no, 6, 1, (216, 96, 88))
+    _rect(s, fx, 38 - fo, 5, 1, HP_BELT)
+    _rect(s, nx, 38 - no, 6, 1, HP_SHOE_D)
 
 
-def _player_down(step, hair=H_HAIR, shirt=H_COAT, pants=H_PANT, skin=H_SKIN):
-    """主角·正面：尖刺发 + 大眼睛 + 外套内衬腰带，Q 版但轮廓干净"""
+def _player_down(step, hair=HP_HAIR, shirt=HP_COAT, pants=HP_PANT, skin=HP_SKIN):
     s = _hero_sheet()
-    _hero_hair(s)
-    # 脸（含下颌阴影）
-    _rect(s, 6, 9, 12, 7, H_SKIN)
-    _rect(s, 6, 13, 2, 3, H_SKIN_D)
-    _rect(s, 16, 13, 2, 3, H_SKIN_D)
-    _rect(s, 8, 15, 8, 1, H_SKIN)
-    _px(s, 5, 11, H_SKIN); _px(s, 5, 12, H_SKIN_D)
-    _px(s, 18, 11, H_SKIN); _px(s, 18, 12, H_SKIN_D)
-    # 眉毛
-    _rect(s, 7, 10, 3, 1, H_HAIR_D)
-    _rect(s, 14, 10, 3, 1, H_HAIR_D)
-    # 眼睛（白眼球 + 深蓝瞳孔 + 高光）
-    _rect(s, 7, 11, 4, 3, (246, 246, 250))
-    _rect(s, 8, 12, 2, 2, (34, 46, 92))
-    _px(s, 9, 12, (255, 255, 255))
-    _rect(s, 13, 11, 4, 3, (246, 246, 250))
-    _rect(s, 14, 12, 2, 2, (34, 46, 92))
-    _px(s, 15, 12, (255, 255, 255))
-    # 鼻子与嘴
-    _px(s, 11, 13, H_SKIN_D)
-    _rect(s, 10, 14, 3, 1, (188, 96, 96))
-    s = _hero_body(s, step, back=False)
+    _hero_head_front(s)
+    _hero_body_front(s, step)
     return _hero_outline(s)
 
 
-def _player_up(step, hair=H_HAIR, shirt=H_COAT, pants=H_PANT, skin=H_SKIN):
-    """主角·背面：整头尖刺发 + 外套背缝"""
+def _player_up(step, hair=HP_HAIR, shirt=HP_COAT, pants=HP_PANT, skin=HP_SKIN):
     s = _hero_sheet()
-    _hero_hair(s)
-    _rect(s, 5, 9, 14, 6, H_HAIR)                    # 后脑发
-    _rect(s, 6, 13, 12, 3, H_HAIR)
-    _rect(s, 4, 12, 2, 5, H_HAIR_D)                  # 两侧翘发
-    _rect(s, 18, 12, 2, 5, H_HAIR_D)
-    _rect(s, 9, 9, 6, 1, H_HAIR_H)                   # 后脑高光
-    _px(s, 7, 11, H_HAIR_H); _px(s, 16, 12, H_HAIR_H)
-    s = _hero_body(s, step, back=True)
+    _hero_head_back(s)
+    _hero_body_back(s, step)
     return _hero_outline(s)
 
 
-def _player_side(step, hair=H_HAIR, shirt=H_COAT, pants=H_PANT, skin=H_SKIN):
-    """主角·侧面（朝右）：后脑发块贴近头部，侧脸占满右半，单眼清晰"""
+def _player_side(step, hair=HP_HAIR, shirt=HP_COAT, pants=HP_PANT, skin=HP_SKIN):
     s = _hero_sheet()
-    # 头发：后脑发块为主，头顶覆盖后 2/3，前额只留一撮刘海
-    _rect(s, 2, 5, 8, 10, H_HAIR)                    # 后脑发块
-    _rect(s, 3, 4, 11, 4, H_HAIR)                    # 头顶
-    _rect(s, 1, 8, 2, 6, H_HAIR)                     # 后侧翘发
-    _rect(s, 5, 1, 5, 3, H_HAIR)                     # 顶刺
-    _rect(s, 10, 2, 3, 2, H_HAIR)
-    _rect(s, 4, 5, 5, 1, H_HAIR_H)                   # 顶部高光
-    _px(s, 11, 5, H_HAIR_H)
-    _rect(s, 3, 13, 7, 2, H_HAIR_D)                  # 发梢暗部
-    _px(s, 5, 8, H_GOLD)                             # 金色发饰
-    # 侧脸：x10..21
-    _rect(s, 10, 8, 12, 9, H_SKIN)
-    _rect(s, 10, 8, 2, 5, H_HAIR)                    # 鬓角
-    _rect(s, 18, 7, 3, 2, H_HAIR)                    # 额前刘海（贴近脸前缘）
-    _rect(s, 18, 14, 4, 3, H_SKIN_D)                 # 下颌阴影
-    _px(s, 21, 11, H_SKIN_D)                         # 鼻尖
-    _px(s, 20, 16, H_SKIN)                           # 下巴
-    # 单眼 + 眉
-    _rect(s, 15, 10, 4, 3, (246, 246, 250))
-    _rect(s, 16, 11, 2, 2, (34, 46, 92))
-    _px(s, 17, 11, (255, 255, 255))
-    _rect(s, 14, 9, 4, 1, H_HAIR_D)
-    _rect(s, 18, 15, 2, 1, (188, 96, 96))            # 嘴
-    # 身体（侧身略窄）
-    _rect(s, 11, 16, 5, 2, H_SKIN_D)                 # 脖子
-    _rect(s, 9, 17, 11, 7, H_COAT)
-    _rect(s, 9, 17, 11, 2, H_COAT_L)
-    _rect(s, 9, 17, 1, 7, H_COAT_D)
-    _rect(s, 13, 18, 2, 4, H_SHIRT)                  # 前襟
-    off = 0 if step == 0 else 1
-    _rect(s, 9 - off, 19, 2, 5, H_COAT_D)            # 手臂
-    _px(s, 9 - off, 24, H_SKIN)
-    _rect(s, 9, 24, 11, 2, H_BELT)
-    _rect(s, 13, 24, 2, 2, H_GOLD)
-    _rect(s, 10, 26, 9, 2, H_COAT_D)
-    if step == 0:
-        _rect(s, 11, 28, 3, 3, H_PANT)
-        _rect(s, 16, 28, 3, 3, H_PANT)
-        _rect(s, 10, 30, 4, 2, H_SHOE)
-        _rect(s, 16, 30, 4, 2, H_SHOE)
-        _rect(s, 10, 30, 4, 1, H_SHOE_L)
-        _rect(s, 16, 30, 4, 1, H_SHOE_L)
-    else:
-        _rect(s, 9, 28, 4, 3, H_PANT)
-        _rect(s, 16, 28, 4, 3, H_PANT)
-        _rect(s, 8, 30, 4, 2, H_SHOE)
-        _rect(s, 16, 30, 5, 2, H_SHOE)
-        _rect(s, 8, 30, 4, 1, H_SHOE_L)
-        _rect(s, 16, 30, 5, 1, H_SHOE_L)
-        _px(s, 14, 27, H_PANT_D)
+    _hero_head_side(s)
+    _hero_body_side(s, step)
     return _hero_outline(s)
+
+
+_RAYE_CACHE = {}
+
+
+def _raye_frames():
+    """主角贴图：内嵌 32x48 精灵表（银发战斗少女，3 列帧 x 3 行 down/up/side）。"""
+    if "f" in _RAYE_CACHE:
+        return _RAYE_CACHE["f"]
+    try:
+        raw = base64.b64decode("".join(hero_raye_data.HERO_RAYE_PNG))
+        sheet = pygame.image.load(io.BytesIO(raw), "hero.png")
+        try:
+            sheet = sheet.convert_alpha()
+        except Exception:
+            pass
+        fw = sheet.get_width() // 3
+        fh = sheet.get_height() // 3
+        out = {}
+        for r, name in enumerate(("down", "up", "side")):
+            frames = []
+            for c in range(3):
+                frames.append(sheet.subsurface(pygame.Rect(c * fw, r * fh, fw, fh)).copy())
+            out[name] = frames
+        out["right"] = out["side"]
+        out["left"] = [pygame.transform.flip(f, True, False) for f in out["side"]]
+        out.pop("side")
+        _RAYE_CACHE["f"] = out
+        return out
+    except Exception:
+        _RAYE_CACHE["f"] = None
+        return None
 
 
 def build_player_frames():
-    right = [_player_side(0), _player_side(1)]
+    """四向 × 3 帧：0 站立，1 左脚，2 右脚。左向由右向水平翻转，细节完全对称。"""
+    rf = _raye_frames()
+    if rf:
+        return rf
+    right = [_player_side(0), _player_side(1), _player_side(2)]
     return {
-        "down": [_player_down(0), _player_down(1)],
-        "up": [_player_up(0), _player_up(1)],
+        "down": [_player_down(0), _player_down(1), _player_down(2)],
+        "up": [_player_up(0), _player_up(1), _player_up(2)],
         "left": [pygame.transform.flip(f, True, False) for f in right],
         "right": right,
     }
 
-def _npc_down(step, hair=(235, 105, 160), shirt=(150, 200, 235), pants=(70, 70, 90), skin=(235, 205, 165)):
-    """Q版NPC（游戏王初代风）·正面：粉红三尖刺发+两侧长发+大眼+小身体"""
-    s = _base_sheet()
-    hi = tuple(min(255, v + 40) for v in hair)
-    dark = tuple(max(0, v - 30) for v in shirt)
-    light = tuple(min(255, v + 30) for v in shirt)
-    gold = (255, 210, 90)
-    # —— 大脑袋（头高16px，粉红三尖刺）——
-    _px(s, 11, 0, hi)
-    _rect(s, 10, 1, 4, 2, hi)
-    _px(s, 5, 2, hi); _rect(s, 10, 2, 4, 2, hi); _px(s, 18, 2, hi)
-    _rect(s, 4, 3, 3, 2, hi); _rect(s, 9, 3, 6, 2, hi); _rect(s, 17, 3, 3, 2, hi)
-    _rect(s, 3, 5, 5, 2, hair); _rect(s, 8, 4, 8, 4, hi); _rect(s, 16, 5, 5, 2, hair)
-    _rect(s, 2, 7, 8, 2, hair); _rect(s, 14, 7, 8, 2, hair)
-    _rect(s, 2, 9, 8, 2, hair); _rect(s, 14, 9, 8, 2, hair)
-    _px(s, 5, 8, hi); _px(s, 18, 8, hi)
-    # 金色发饰
-    _px(s, 10, 8, gold); _px(s, 14, 8, gold)
-    # 额头与圆脸
-    _px(s, 11, 9, skin); _px(s, 12, 9, skin)
-    _rect(s, 4, 11, 16, 6, skin)
-    # 大眼（游戏王风 4x4）
-    _rect(s, 7, 11, 4, 4, (245, 245, 250))
-    _rect(s, 8, 12, 2, 2, (25, 25, 35))
-    _rect(s, 14, 11, 4, 4, (245, 245, 250))
-    _rect(s, 15, 12, 2, 2, (25, 25, 35))
-    _rect(s, 7, 14, 4, 1, (120, 90, 70)); _rect(s, 14, 14, 4, 1, (120, 90, 70))
-    _rect(s, 11, 16, 2, 1, (150, 80, 80))
-    _rect(s, 5, 17, 14, 1, skin)
-    # 两肩粉红长发
-    _rect(s, 3, 14, 2, 4, hair); _rect(s, 19, 14, 2, 4, hair)
-    _rect(s, 2, 18, 2, 3, hair); _rect(s, 20, 18, 2, 3, hair)
-    # —— 小身体 ——
-    _rect(s, 6, 18, 12, 2, skin)                        # 脖子
-    _rect(s, 5, 20, 14, 5, shirt)
-    _rect(s, 8, 21, 8, 2, light)                        # 领口
-    _rect(s, 10, 22, 4, 2, gold)                        # 领带/胸饰
-    _rect(s, 5, 25, 14, 2, (24, 24, 32)); _px(s, 11, 25, gold)
-    _rect(s, 6, 27, 12, 2, dark)                        # 下摆
-    _rect(s, 6, 29, 12, 3, pants)
-    if step == 0:
-        _rect(s, 7, 29, 4, 3, pants); _rect(s, 13, 29, 4, 3, pants)
-        _rect(s, 6, 30, 5, 2, (58, 50, 60)); _rect(s, 13, 30, 5, 2, (58, 50, 60))
+
+# ================= NPC 外观（v2：按身份配色 + 发型 / 帽饰 / 围裙 / 斗笠 / 背包 / 胡须 / 法杖） =================
+# 24x32 画布（SRCALPHA），三向各两帧（站立 / 换气），8 邻域描边。
+
+
+def _shade(c, d):
+    return tuple(max(0, min(255, v + d)) for v in c[:3])
+
+
+def _npc_canvas():
+    return pygame.Surface((24, 32), pygame.SRCALPHA)
+
+
+# -*- coding: utf-8 -*-
+"""NPC 外观库：按身份配色 + 发型/帽子/围裙/斗笠/背包/胡须/法杖组合，
+三向（正/背/侧）各两帧（站立 / 换气）。所有 NPC 不再共用同一张脸。"""
+
+NPC_LOOKS = {
+    "hero": dict(hair=(120, 74, 48), hair_h=(160, 110, 70), hair_d=(84, 48, 32),
+                 shirt=(206, 74, 70), shirt_h=(238, 122, 108), shirt_d=(150, 46, 46),
+                 pants=(62, 66, 92), shoe=(58, 40, 34), skin=(247, 214, 176),
+                 skin_d=(206, 164, 128), style="short", hat=None, acc=(250, 214, 120)),
+    "boy": dict(hair=(52, 44, 44), hair_h=(92, 78, 72), hair_d=(30, 26, 28),
+                shirt=(246, 246, 240), shirt_h=(255, 255, 252), shirt_d=(198, 198, 192),
+                pants=(58, 100, 186), shoe=(220, 76, 68), skin=(248, 216, 180),
+                skin_d=(208, 168, 132), style="short", hat="cap",
+                acc=(214, 66, 62)),
+    "girl": dict(hair=(190, 88, 132), hair_h=(232, 138, 176), hair_d=(146, 58, 98),
+                 shirt=(246, 168, 190), shirt_h=(255, 202, 218), shirt_d=(196, 116, 142),
+                 pants=(96, 96, 138), shoe=(196, 90, 104), skin=(250, 220, 188),
+                 skin_d=(212, 172, 140), style="twin", hat=None, acc=(250, 226, 150),
+                 skirt=(206, 118, 148)),
+    "trainer": dict(hair=(38, 34, 46), hair_h=(74, 68, 84), hair_d=(22, 20, 28),
+                    shirt=(48, 66, 132), shirt_h=(84, 108, 180), shirt_d=(30, 42, 92),
+                    pants=(36, 38, 52), shoe=(70, 52, 44), skin=(244, 208, 170),
+                    skin_d=(202, 158, 122), style="spike", hat=None, acc=(214, 70, 70)),
+    "clerk": dict(hair=(74, 52, 40), hair_h=(112, 84, 64), hair_d=(48, 32, 24),
+                  shirt=(226, 228, 236), shirt_h=(248, 250, 254), shirt_d=(184, 186, 198),
+                  pants=(72, 62, 58), shoe=(56, 42, 36), skin=(246, 212, 176),
+                  skin_d=(206, 162, 126), style="short", hat=None, apron=(96, 140, 96),
+                  acc=(240, 206, 132)),
+    "innkeeper": dict(hair=(86, 58, 46), hair_h=(124, 90, 68), hair_d=(58, 36, 28),
+                      shirt=(244, 232, 210), shirt_h=(255, 248, 232), shirt_d=(200, 186, 164),
+                      pants=(120, 84, 62), shoe=(84, 56, 40), skin=(248, 216, 182),
+                      skin_d=(208, 164, 128), style="bun", hat=None,
+                      apron=(196, 92, 84), acc=(250, 224, 150)),
+    "elder": dict(hair=(206, 206, 208), hair_h=(238, 238, 240), hair_d=(158, 158, 162),
+                  shirt=(150, 116, 84), shirt_h=(186, 148, 110), shirt_d=(112, 84, 60),
+                  pants=(110, 84, 62), shoe=(78, 56, 42), skin=(238, 198, 162),
+                  skin_d=(196, 152, 118), style="bald", hat=None, beard=True,
+                  staff=True, acc=(198, 158, 96)),
+    "fisher": dict(hair=(80, 66, 56), hair_h=(118, 98, 82), hair_d=(54, 44, 38),
+                   shirt=(126, 150, 120), shirt_h=(160, 184, 148), shirt_d=(94, 116, 92),
+                   pants=(86, 78, 66), shoe=(62, 50, 40), skin=(232, 190, 152),
+                   skin_d=(190, 146, 112), style="short", hat="straw", beard=True,
+                   acc=(216, 186, 122)),
+    "miner": dict(hair=(60, 52, 50), hair_h=(96, 84, 78), hair_d=(38, 32, 32),
+                  shirt=(196, 154, 96), shirt_h=(224, 186, 126), shirt_d=(152, 116, 68),
+                  pants=(78, 80, 92), shoe=(52, 46, 42), skin=(230, 186, 148),
+                  skin_d=(188, 142, 108), style="short", hat="helmet",
+                  acc=(250, 232, 130)),
+    "hiker": dict(hair=(52, 40, 34), hair_h=(86, 70, 58), hair_d=(32, 24, 20),
+                  shirt=(88, 132, 96), shirt_h=(126, 172, 128), shirt_d=(60, 98, 70),
+                  pants=(104, 92, 78), shoe=(66, 52, 42), skin=(246, 206, 166),
+                  skin_d=(202, 158, 120), style="short", hat="band", backpack=True,
+                  acc=(238, 146, 70)),
+    "guard": dict(hair=(58, 60, 74), hair_h=(92, 96, 114), hair_d=(36, 38, 48),
+                  shirt=(96, 106, 140), shirt_h=(132, 144, 180), shirt_d=(66, 74, 104),
+                  pants=(52, 56, 74), shoe=(44, 40, 40), skin=(240, 200, 164),
+                  skin_d=(198, 154, 118), style="short", hat="helmet",
+                  acc=(206, 208, 216)),
+    "kid": dict(hair=(96, 62, 40), hair_h=(136, 96, 66), hair_d=(66, 40, 26),
+                shirt=(252, 214, 96), shirt_h=(255, 236, 158), shirt_d=(208, 170, 62),
+                pants=(76, 120, 90), shoe=(204, 96, 84), skin=(250, 222, 190),
+                skin_d=(212, 176, 142), style="bob", hat=None, acc=(246, 130, 150)),
+    "warden": dict(hair=(30, 34, 52), hair_h=(64, 70, 96), hair_d=(18, 20, 34),
+                   shirt=(58, 44, 92), shirt_h=(94, 76, 136), shirt_d=(38, 28, 64),
+                   pants=(34, 30, 48), shoe=(28, 24, 34), skin=(238, 202, 172),
+                   skin_d=(196, 156, 122), style="long", hat=None, beard=True,
+                   staff=True, acc=(168, 128, 216)),
+}
+DEFAULT_LOOK = "hero"
+
+
+def _npc_pal(look):
+    return NPC_LOOKS.get(look) or NPC_LOOKS[DEFAULT_LOOK]
+
+
+def _npc_hair_front(s, p, rng=None):
+    hair, hi, dk = p["hair"], p["hair_h"], p["hair_d"]
+    st = p.get("style", "short")
+    if st == "bald":
+        _rect(s, 6, 5, 12, 4, hi)
+        _rect(s, 5, 8, 2, 2, hair)
+        _rect(s, 17, 8, 2, 2, hair)
+        return
+    # 头顶
+    _rect(s, 5, 3, 14, 5, hair)
+    _rect(s, 6, 2, 12, 2, hi)
+    _rect(s, 7, 1, 10, 2, hi)
+    # 鬓角与额发
+    _rect(s, 4, 7, 3, 5, hair)
+    _rect(s, 17, 7, 3, 5, hair)
+    _rect(s, 5, 7, 3, 2, hi)
+    _rect(s, 16, 7, 3, 2, hi)
+    _rect(s, 7, 7, 4, 2, hair)
+    _rect(s, 13, 7, 4, 2, hair)
+    _rect(s, 11, 6, 3, 2, hi)
+    if st == "spike":
+        _rect(s, 9, 1, 3, 3, hair)
+        _rect(s, 10, 0, 2, 2, hi)
+        _px(s, 6, 2, hi)
+        _px(s, 18, 2, hi)
+        _rect(s, 3, 6, 2, 4, hair)
+        _rect(s, 19, 6, 2, 4, hair)
+    elif st == "twin":
+        _rect(s, 2, 6, 3, 8, hair)
+        _rect(s, 19, 6, 3, 8, hair)
+        _rect(s, 2, 13, 3, 3, hi)
+        _rect(s, 19, 13, 3, 3, hi)
+        _px(s, 3, 16, p["acc"])
+        _px(s, 20, 16, p["acc"])
+        _rect(s, 8, 2, 8, 1, hi)
+    elif st == "long":
+        _rect(s, 3, 6, 3, 12, hair)
+        _rect(s, 18, 6, 3, 12, hair)
+        _rect(s, 4, 8, 1, 9, hi)
+        _rect(s, 19, 8, 1, 9, hi)
+        _rect(s, 3, 17, 3, 2, dk)
+        _rect(s, 18, 17, 3, 2, dk)
+    elif st == "bob":
+        _rect(s, 3, 6, 3, 8, hair)
+        _rect(s, 18, 6, 3, 8, hair)
+        _rect(s, 4, 6, 2, 6, hi)
+        _rect(s, 18, 6, 2, 6, hi)
+        _rect(s, 3, 13, 18, 2, dk)
+    elif st == "bun":
+        _rect(s, 9, 0, 6, 2, hair)
+        _rect(s, 10, 0, 4, 1, hi)
+        _rect(s, 4, 6, 2, 6, hair)
+        _rect(s, 18, 6, 2, 6, hair)
+
+
+def _npc_headwear(s, p):
+    hat = p.get("hat")
+    if hat == "cap":
+        _rect(s, 4, 2, 16, 4, p["acc"])
+        _rect(s, 4, 2, 16, 1, _mix(p["acc"], (255, 255, 255), 0.4))
+        _rect(s, 3, 6, 18, 2, _shade(p["acc"], -40))
+        _rect(s, 18, 7, 5, 1, _shade(p["acc"], -50))
+        _px(s, 11, 1, (255, 255, 255))
+    elif hat == "straw":
+        _rect(s, 2, 4, 20, 3, (216, 184, 118))
+        _rect(s, 3, 3, 18, 2, (238, 208, 144))
+        _rect(s, 6, 1, 12, 3, (206, 172, 108))
+        _rect(s, 7, 0, 10, 2, (232, 200, 134))
+        _rect(s, 2, 7, 20, 1, (176, 144, 88))
+        for x in range(4, 20, 5):
+            _px(s, x, 5, (176, 144, 88))
+    elif hat == "helmet":
+        _rect(s, 4, 1, 16, 5, (176, 180, 192))
+        _rect(s, 5, 0, 14, 2, (208, 212, 222))
+        _rect(s, 3, 5, 18, 2, (146, 150, 164))
+        _rect(s, 11, 0, 2, 6, p["acc"])
+        _px(s, 11, 2, (255, 255, 255))
+    elif hat == "band":
+        _rect(s, 4, 4, 16, 3, p["acc"])
+        _rect(s, 4, 4, 16, 1, _mix(p["acc"], (255, 255, 255), 0.35))
+        _rect(s, 3, 6, 2, 6, p["acc"])
+        _px(s, 2, 11, _shade(p["acc"], -30))
+
+
+def _npc_face(s, p, d):
+    skin, skd = p["skin"], p["skin_d"]
+    ink = (30, 26, 34)
+    _rect(s, 5, 9, 14, 8, skin)
+    _rect(s, 5, 9, 14, 1, _mix(skin, (255, 255, 255), 0.3))
+    _rect(s, 5, 16, 14, 1, skd)
+    if d == "up":
+        return
+    # 眼
+    _rect(s, 7, 11, 4, 4, (250, 250, 252))
+    _rect(s, 13, 11, 4, 4, (250, 250, 252))
+    _rect(s, 8, 12, 2, 2, ink)
+    _rect(s, 14, 12, 2, 2, ink)
+    _px(s, 8, 12, (255, 255, 255))
+    _px(s, 14, 12, (255, 255, 255))
+    _rect(s, 7, 10, 4, 1, p["hair_d"])
+    _rect(s, 13, 10, 4, 1, p["hair_d"])
+    _px(s, 11, 15, _shade(skin, -34))
+    if p.get("beard"):
+        _rect(s, 6, 15, 12, 3, (228, 228, 230))
+        _rect(s, 5, 14, 2, 3, (228, 228, 230))
+        _rect(s, 17, 14, 2, 3, (228, 228, 230))
+        _rect(s, 9, 16, 6, 1, (196, 196, 200))
+        _px(s, 11, 15, (150, 96, 92))
     else:
-        _rect(s, 5, 29, 4, 3, pants); _rect(s, 15, 29, 4, 3, pants)
-        _rect(s, 4, 30, 5, 2, (70, 62, 72)); _rect(s, 15, 30, 5, 2, (58, 50, 60))
-        _px(s, 9, 28, (80, 80, 90))
-    return s
+        _px(s, 11, 15, (168, 96, 92))
+        _px(s, 12, 15, (168, 96, 92))
+    if p.get("style") == "bald":
+        _rect(s, 6, 13, 2, 1, (222, 222, 224))
+        _rect(s, 16, 13, 2, 1, (222, 222, 224))
+
+
+def _npc_body(s, p, d, step):
+    shirt, hi, dk = p["shirt"], p["shirt_h"], p["shirt_d"]
+    pants, shoe = p["pants"], p["shoe"]
+    y0 = 18 + (1 if step else 0)
+    # 脖子
+    _rect(s, 9, 17, 6, 2, p["skin_d"])
+    # 躯干
+    _rect(s, 5, y0, 14, 8, shirt)
+    _rect(s, 5, y0, 14, 1, hi)
+    _rect(s, 5, y0 + 7, 14, 1, dk)
+    _rect(s, 4, y0 + 1, 1, 6, dk)
+    _rect(s, 19, y0 + 1, 1, 6, dk)
+    if d == "up":
+        # 背面：领口与背包
+        _rect(s, 8, y0, 8, 2, dk)
+        if p.get("backpack"):
+            _rect(s, 7, y0 + 1, 10, 7, (150, 108, 68))
+            _rect(s, 7, y0 + 1, 10, 1, (188, 142, 96))
+            _rect(s, 8, y0 + 4, 8, 1, (120, 84, 52))
+            _px(s, 9, y0 + 3, p["acc"])
+    else:
+        # 正面：领口 + 拉链/纽扣 + 手臂
+        _rect(s, 9, y0, 6, 2, (246, 246, 248))
+        _px(s, 11, y0 + 3, p["acc"])
+        _px(s, 11, y0 + 5, p["acc"])
+        if p.get("apron"):
+            _rect(s, 8, y0 + 2, 8, 6, p["apron"])
+            _rect(s, 8, y0 + 2, 8, 1, _mix(p["apron"], (255, 255, 255), 0.35))
+            _px(s, 11, y0 + 4, _shade(p["apron"], -30))
+    # 手臂
+    _rect(s, 3, y0 + 1, 2, 6, shirt)
+    _rect(s, 19, y0 + 1, 2, 6, shirt)
+    _rect(s, 3, y0 + 6, 2, 2, p["skin"])
+    _rect(s, 19, y0 + 6, 2, 2, p["skin"])
+    # 下装
+    ly = y0 + 8
+    if p.get("skirt"):
+        _rect(s, 4, ly, 16, 5, p["skirt"])
+        _rect(s, 4, ly, 16, 1, _mix(p["skirt"], (255, 255, 255), 0.3))
+        _rect(s, 4, ly + 4, 16, 1, _shade(p["skirt"], -34))
+        _rect(s, 7, ly + 5, 4, 4, p["skin"])
+        _rect(s, 13, ly + 5, 4, 4, p["skin"])
+        _rect(s, 6, ly + 9, 5, 2, shoe)
+        _rect(s, 13, ly + 9, 5, 2, shoe)
+        return
+    _rect(s, 6, ly, 12, 4, pants)
+    _rect(s, 6, ly, 12, 1, _mix(pants, (255, 255, 255), 0.2))
+    if step:
+        _rect(s, 5, ly + 3, 5, 5, pants)
+        _rect(s, 14, ly + 3, 5, 5, pants)
+        _rect(s, 4, ly + 8, 6, 2, shoe)
+        _rect(s, 14, ly + 8, 6, 2, shoe)
+    else:
+        _rect(s, 7, ly + 3, 4, 5, pants)
+        _rect(s, 13, ly + 3, 4, 5, pants)
+        _rect(s, 6, ly + 8, 5, 2, shoe)
+        _rect(s, 13, ly + 8, 5, 2, shoe)
+    if p.get("staff") and d in ("down", "up"):
+        _rect(s, 20, y0 - 4, 2, 22, (150, 108, 66))
+        _rect(s, 20, y0 - 4, 1, 22, (188, 146, 96))
+        _rect(s, 19, y0 - 6, 4, 3, p["acc"])
+
+
+def _npc_side(s, p, step):
+    hair, hi, dk = p["hair"], p["hair_h"], p["hair_d"]
+    skin, shirt, pants = p["skin"], p["shirt"], p["pants"]
+    y0 = 18 + (1 if step else 0)
+    # 侧脸头
+    _rect(s, 6, 3, 13, 6, hair)
+    _rect(s, 7, 2, 11, 2, hi)
+    _rect(s, 6, 8, 12, 1, hair)
+    _rect(s, 8, 9, 11, 7, skin)
+    _rect(s, 8, 9, 11, 1, _mix(skin, (255, 255, 255), 0.3))
+    _rect(s, 5, 8, 3, 8, hair)
+    _rect(s, 18, 8, 2, 6, hair)
+    _rect(s, 6, 9, 2, 2, hi)
+    if p.get("style") in ("long", "twin"):
+        _rect(s, 4, 9, 3, 10, hair)
+        _rect(s, 5, 11, 1, 7, hi)
+    # 侧眼
+    _rect(s, 13, 11, 3, 3, (250, 250, 252))
+    _rect(s, 14, 12, 2, 2, (30, 26, 34))
+    _px(s, 14, 12, (255, 255, 255))
+    _px(s, 17, 14, _shade(skin, -30))
+    if p.get("beard"):
+        _rect(s, 11, 15, 8, 3, (228, 228, 230))
+        _rect(s, 9, 14, 2, 3, (228, 228, 230))
+    if p.get("hat") == "cap":
+        _rect(s, 5, 2, 15, 4, p["acc"])
+        _rect(s, 4, 6, 17, 2, _shade(p["acc"], -40))
+        _rect(s, 19, 7, 4, 1, _shade(p["acc"], -50))
+    elif p.get("hat") == "straw":
+        _rect(s, 2, 4, 21, 3, (216, 184, 118))
+        _rect(s, 4, 2, 16, 3, (238, 208, 144))
+        _rect(s, 2, 7, 21, 1, (176, 144, 88))
+    elif p.get("hat") == "helmet":
+        _rect(s, 5, 1, 15, 5, (176, 180, 192))
+        _rect(s, 6, 0, 13, 2, (208, 212, 222))
+        _rect(s, 4, 5, 17, 2, (146, 150, 164))
+    elif p.get("hat") == "band":
+        _rect(s, 5, 4, 15, 3, p["acc"])
+        _rect(s, 4, 6, 2, 6, p["acc"])
+    # 身体侧影
+    _rect(s, 8, 17, 5, 2, p["skin_d"])
+    _rect(s, 6, y0, 11, 8, shirt)
+    _rect(s, 6, y0, 11, 1, p["shirt_h"])
+    _rect(s, 6, y0 + 7, 11, 1, p["shirt_d"])
+    _rect(s, 11, y0 + 1, 3, 6, p["shirt_d"])        # 手臂在前
+    _rect(s, 11, y0 + 6, 3, 2, p["skin"])
+    if p.get("apron"):
+        _rect(s, 7, y0 + 2, 6, 6, p["apron"])
+    ly = y0 + 8
+    if p.get("skirt"):
+        _rect(s, 5, ly, 13, 5, p["skirt"])
+        _rect(s, 5, ly, 13, 1, _mix(p["skirt"], (255, 255, 255), 0.3))
+        _rect(s, 8, ly + 5, 4, 4, p["skin"])
+        _rect(s, 9, ly + 9, 6, 2, p["shoe"])
+    else:
+        _rect(s, 7, ly, 8, 4, pants)
+        if step:
+            _rect(s, 6, ly + 3, 4, 5, pants)
+            _rect(s, 13, ly + 3, 4, 5, pants)
+            _rect(s, 5, ly + 8, 6, 2, p["shoe"])
+            _rect(s, 13, ly + 8, 6, 2, p["shoe"])
+        else:
+            _rect(s, 8, ly + 3, 4, 5, pants)
+            _rect(s, 12, ly + 3, 4, 5, pants)
+            _rect(s, 7, ly + 8, 5, 2, p["shoe"])
+            _rect(s, 12, ly + 8, 5, 2, p["shoe"])
+    if p.get("staff"):
+        _rect(s, 19, y0 - 4, 2, 22, (150, 108, 66))
+        _rect(s, 19, y0 - 4, 1, 22, (188, 146, 96))
+        _rect(s, 18, y0 - 6, 4, 3, p["acc"])
+    if p.get("backpack"):
+        _rect(s, 3, y0 + 1, 4, 7, (150, 108, 68))
+        _rect(s, 3, y0 + 1, 4, 1, (188, 142, 96))
+
+
+def npc_sprite(look, d, step):
+    p = _npc_pal(look)
+    s = _npc_canvas()
+    if d == "side":
+        _npc_side(s, p, step)
+        surf = _add_npc_outline(s)
+        return surf
+    _npc_hair_front(s, p)
+    _npc_headwear(s, p)
+    _npc_face(s, p, d)
+    if d == "up":
+        # 背面：盖住脸，画后脑发
+        _rect(s, 5, 9, 14, 8, p["hair"])
+        _rect(s, 6, 9, 12, 2, p["hair_h"])
+        _rect(s, 5, 15, 14, 2, p["hair_d"])
+        if p.get("style") in ("long", "twin"):
+            _rect(s, 4, 10, 3, 10, p["hair"])
+            _rect(s, 18, 10, 3, 10, p["hair"])
+        if p.get("hat"):
+            _npc_headwear(s, p)
+    _npc_body(s, p, d, step)
+    return _add_npc_outline(s)
+
+
+def _add_npc_outline(s):
+    """8 邻域深色描边：让 NPC 从草地/木地板上跳出来。"""
+    w, h = s.get_size()
+    src = pygame.Surface((w, h), pygame.SRCALPHA)
+    src.blit(s, (0, 0))
+    out = pygame.Surface((w, h), pygame.SRCALPHA)
+    ink = (26, 22, 30, 255)
+    for y in range(h):
+        for x in range(w):
+            if src.get_at((x, y)).a > 40:
+                continue
+            near = False
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)):
+                nx, ny = x + dx, y + dy
+                if 0 <= nx < w and 0 <= ny < h and src.get_at((nx, ny)).a > 120:
+                    near = True
+                    break
+            if near:
+                out.set_at((x, y), ink)
+    out.blit(src, (0, 0))
+    return out
+
 
 def build_npc_frames():
-    return {"down": [_npc_down(0), _npc_down(1)]}
+    """{look: {方向: [站立帧, 换气帧]}}，右向由左向水平翻转。"""
+    out = {}
+    for look in NPC_LOOKS:
+        down = [npc_sprite(look, "down", 0), npc_sprite(look, "down", 1)]
+        up = [npc_sprite(look, "up", 0), npc_sprite(look, "up", 1)]
+        left = [npc_sprite(look, "side", 0), npc_sprite(look, "side", 1)]
+        right = [pygame.transform.flip(f, True, False) for f in left]
+        out[look] = {"down": down, "up": up, "left": left, "right": right}
+    return out
+
 
 # ============ UI 面板 ============
 

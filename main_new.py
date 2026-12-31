@@ -6,6 +6,7 @@
   回车 / 空格    对话确认
   ESC            打开菜单（卡组 / 存读档 / 离开）
 """
+import math
 import os
 import sys
 import json
@@ -19,6 +20,7 @@ import sprites
 import battle
 import world
 import gfx
+import cover
 
 LOGIC_W, LOGIC_H = 480, 320
 SCALE = 2
@@ -31,6 +33,23 @@ C_TEXT = (248, 250, 252)
 C_GOLD = (250, 214, 92)
 C_DARK = (14, 20, 38)
 C_BORDER = (168, 192, 220)
+
+# 走路手感：一格滑行时长（毫秒）。匀速补间 + 帧间时间结转，速度恒定不断线：
+# 一格走完后，这一帧多出来的时间会结转进下一格，不会每格一顿；
+# 起步也没有加速斜坡，按住方向键就是一条均匀的滑行。
+MOVE_MS = 138.0
+ACCEL_MS = 90.0          # 起步加速斜坡：约 0.09 秒内到全速
+NPC_MS = 340.0           # NPC 走一格的时间
+
+
+def _ease(t):
+    """软缓动曲线（smoothstep）。仅在需要"起步/收尾"过渡的地方使用；
+    逐格移动主路径已改为匀速，避免每格一次加减速造成的顿挫。"""
+    if t <= 0.0:
+        return 0.0
+    if t >= 1.0:
+        return 1.0
+    return t * t * (3.0 - 2.0 * t)
 
 MAP_W, MAP_H = world.AREA_W, world.AREA_H
 
@@ -286,6 +305,10 @@ class Game(object):
         pygame.init()
         pygame.display.set_caption("Yu-Gi-Oh! RPG - GBA Style")
         self.screen = pygame.display.set_mode((WIN_W, WIN_H))
+        try:
+            pygame.display.set_icon(cover.icon_surface(64))
+        except Exception:
+            pass
         self.logic = pygame.Surface((LOGIC_W, LOGIC_H))
         self.fonts = battle.get_fonts()
         self.tiles = gfx.build_ground()
@@ -301,6 +324,13 @@ class Game(object):
         self.facing = "down"
         self.step = 0
         self.walk_timer = 0
+        # ---- 平滑移动（火红叶绿式补间） ----
+        self.mv = None          # {"tx","ty"} 当前正在滑向的目标格
+        self.fx = self.px * TILE   # 连续像素坐标：跨格累积，取整只在绘制时做一次
+        self.fy = self.py * TILE
+        self.hold = (0, 0)      # 当前按住的方向，供同帧接手下一格
+        self.walk_phase = 0     # 0 站立 / 1 左脚 / 2 右脚
+        self.footstep = 0.0     # 走路动画累计时间（毫秒），用于选帧
         self.msg = None
         self.msg_queue = []
         self.running = True
@@ -312,9 +342,29 @@ class Game(object):
                            "保存进度", "关闭"]
 
     # ---------- 绘制 ----------
+    def pixel_pos(self):
+        """主角在本区域的连续像素坐标。
+
+        关键：这是"跨格累积"的连续坐标，不是每格重新插值。
+        每帧位移恒为 dt*TILE/MOVE_MS（60fps 下 4.04px），只在最后取整一次，
+        所以位移序列是 4,4,4,4,4,4,4,5 这种均匀分布，
+        不会出现旧实现的 1px→7px 突跳（那正是顿挫感的来源）。
+        """
+        if getattr(self, "mv", None) is None:
+            # 静止时严格锁定在格位，镜头一像素都不动
+            self.fx = self.px * TILE
+            self.fy = self.py * TILE
+        return int(round(self.fx)), int(round(self.fy))
+
     def cam(self):
-        cx = self.px * TILE + TILE // 2 - LOGIC_W // 2
-        cy = self.py * TILE + TILE // 2 - LOGIC_H // 2
+        """镜头：只跟着"真实的位移"走。
+
+        pixel_pos() 在静止时就是格位、滑行时是匀速插值，所以站着不动时镜头
+        一动都不动；走路时镜头与脚步同速平移，不会被人物的换气/起伏带得发抖。
+        """
+        ppx, ppy = self.pixel_pos()
+        cx = ppx + TILE // 2 - LOGIC_W // 2
+        cy = ppy + TILE // 2 - LOGIC_H // 2
         max_x = len(MAP_ROWS[0]) * TILE - LOGIC_W
         max_y = len(MAP_ROWS) * TILE - LOGIC_H
         cx = max(0, min(max_x, cx))
@@ -404,45 +454,299 @@ class Game(object):
                             rail = self.rails.get(side)
                             if rail is not None:
                                 s.blit(rail, (c * TILE - cx, r * TILE - cy))
-        # 4) 事件格上的闪烁箭头（门牌位置）
-        ph = (pygame.time.get_ticks() // 400) % 2
-        for (ex, ey) in EVENTS:
-            x, y = ex * TILE - cx, ey * TILE - cy
-            col = C_GOLD if ph else (140, 110, 40)
-            pygame.draw.polygon(s, col, [(x + 12, y + 8), (x + 20, y + 8), (x + 16, y + 14)])
-        # 5) NPC
+        # 4) 门口标识：悬一块小牌子 + 地面呼吸光，按用途换图案（卡店/旅馆/民居/道馆/门槛）
+        self.draw_gate_marks(s, cx, cy)
+        # 5) NPC：按身份取外观包，按 face 取方向，脚下软影 + 两帧换气
+        now_ms = pygame.time.get_ticks()
         for n in NPCS:
-            img = self.npc_frames["down"][(pygame.time.get_ticks() // 500) % 2]
-            s.blit(img, (n["x"] * TILE - cx + 4, n["y"] * TILE - cy - 2))
-        # 6) 玩家：落影 + 草地/土路上的踩踏碎屑
-        pxs = self.px * TILE - cx
-        pys = self.py * TILE - cy
-        shadow = pygame.Surface((22, 8), pygame.SRCALPHA)
-        pygame.draw.ellipse(shadow, (18, 34, 22, 96), pygame.Rect(0, 0, 22, 8))
-        s.blit(shadow, (pxs + 5, pys + 25))
+            pack = self.npc_frames.get(n.get("look") or "hero")
+            if not pack:
+                pack = self.npc_frames.get("hero") or {}
+            st = n.get("st")
+            face = (st or {}).get("face") or n.get("face") or "down"
+            frames = pack.get(face) or pack.get("down") or []
+            if not frames:
+                continue
+            ox = oy = 0.0
+            if st:
+                t = max(0.0, min(1.0, st["t"]))
+                ox = (st["tx"] - st["fx"]) * TILE * t
+                oy = (st["ty"] - st["fy"]) * TILE * t
+                idx = 1 if int(t * 4) % 2 == 0 else 0
+                img = frames[min(idx, len(frames) - 1)]
+            else:
+                img = frames[(now_ms // 620) % len(frames)]
+            nx = int(round(n["x"] * TILE + ox)) - cx
+            ny = int(round(n["y"] * TILE + oy)) - cy
+            sh_w = 16
+            shd = pygame.Surface((sh_w, 6), pygame.SRCALPHA)
+            pygame.draw.ellipse(shd, (16, 30, 20, 98), pygame.Rect(0, 0, sh_w, 6))
+            s.blit(shd, (nx + (TILE - sh_w) // 2, ny + TILE - 5))
+            iw, ih = img.get_size()
+            s.blit(img, (nx + (TILE - iw) // 2, ny + TILE - ih + 2))
+        # 6) 玩家：脚下软影 + 站立/行走帧（火红叶绿式两拍步态，滑行中随时插值）
+        ppx, ppy = self.pixel_pos()
+        pxs = ppx - cx
+        pys = ppy - cy
+        frames = self.player_frames.get(self.facing) or self.player_frames["down"]
+        mv_state = getattr(self, "mv", None)
+        phase = getattr(self, "walk_phase", 0)
+        moving = mv_state is not None
+        idx = 0
+        if moving:
+            idx = 1 if phase != 2 else 2
+        idx = min(idx, len(frames) - 1)
+        img = frames[idx]
+        sh_w = 20 if not moving else 18
+        shadow = pygame.Surface((sh_w, 7), pygame.SRCALPHA)
+        pygame.draw.ellipse(shadow, (16, 30, 20, 104), pygame.Rect(0, 0, sh_w, 7))
+        s.blit(shadow, (pxs + (TILE - sh_w) // 2, pys + TILE - 6))
         stand = gfx.base_of(self.tile_at(self.px, self.py))
-        if stand in (",", ".", "G"):
+        if stand in (",", ".", "G") and moving:
             t_now = pygame.time.get_ticks()
             dust = (226, 212, 172) if stand == "." else ((112, 182, 104) if stand == "," else (72, 138, 76))
             for i in range(3):
                 if (t_now // 150 + i) % 3 == 0:
                     pygame.draw.rect(s, dust, pygame.Rect(pxs + 8 + i * 6, pys + 28 + (i % 2), 2, 1))
-        frames = self.player_frames.get(self.facing, self.player_frames["down"])
-        img = frames[self.step % 2]
-        s.blit(img, (pxs + 4, pys - 2))
-        # 7) 顶部 HUD：徽章 / 金币 / 胜场 / 当前区域
-        s.fill(C_DARK, (0, 0, LOGIC_W, 18))
-        s.fill((72, 92, 124), (0, 17, LOGIC_W, 1))
+        # 人物本身不再整像素上下跳：抬脚交给帧里的腿部动作，
+        # 否则人会相对地面一上一下，看起来像镜头在抖。
+        sw, sh = img.get_size()
+        s.blit(img, (pxs + (TILE - sw) // 2, pys + TILE - sh + 2))
+        # 6.5) 室内光影：墙根压暗 + 窗口洒在地上的暖光 + 屏幕四角环境暗
+        if world.area(AREA_ID).get("indoor"):
+            s.blit(self.indoor_overlay(), (-cx, -cy))
+            s.blit(self.indoor_light(), (0, 0))
+        # 7) 顶部 HUD：GBA 风渐变条 + 双线边框 + 8 枚徽章指示灯 + 阴影字
+        s.fill((8, 12, 24), (0, 0, LOGIC_W, 20))
+        for i in range(18):
+            s.fill((12 + i, 18 + i, 36 + int(i * 1.6)), (0, i, LOGIC_W, 1))
+        s.fill((96, 124, 168), (0, 17, LOGIC_W, 1))
+        s.fill(C_GOLD, (0, 18, LOGIC_W, 1))
+        s.fill((40, 52, 78), (0, 19, LOGIC_W, 1))
         badges = current_badges(self.data)
-        battle._text(s, self.fonts[2], "徽章 %d/8" % len(badges), 6, 3, C_GOLD)
-        battle._text(s, self.fonts[2], "金币 %d" % self.data["coins"], 74, 3, C_GOLD)
-        battle._text(s, self.fonts[2], "胜场 %d" % self.data["wins"], 146, 3, C_GOLD)
-        battle._text(s, self.fonts[2], world.area(AREA_ID)["name"], 218, 3, (198, 226, 250))
-        battle._text(s, self.fonts[2], "ESC 菜单", LOGIC_W - 68, 3, (170, 180, 200))
+        for i in range(8):
+            bx = 7 + i * 9
+            by = 9
+            if i < len(badges):
+                pygame.draw.polygon(s, C_GOLD, ((bx, by - 4), (bx + 4, by), (bx, by + 4), (bx - 4, by)))
+                pygame.draw.polygon(s, (255, 246, 196), ((bx, by - 3), (bx + 2, by), (bx, by + 1), (bx - 2, by)))
+                pygame.draw.polygon(s, (168, 122, 30), ((bx, by - 4), (bx + 4, by), (bx, by + 4), (bx - 4, by)), 1)
+            else:
+                pygame.draw.polygon(s, (52, 62, 88), ((bx, by - 4), (bx + 4, by), (bx, by + 4), (bx - 4, by)))
+                pygame.draw.polygon(s, (78, 92, 122), ((bx, by - 4), (bx + 4, by), (bx, by + 4), (bx - 4, by)), 1)
+        hud = [("徽章 %d/8" % len(badges), 84, C_GOLD),
+               ("金币 %d" % self.data["coins"], 148, (255, 232, 150)),
+               ("胜场 %d" % self.data["wins"], 214, (198, 236, 255)),
+               (world.area(AREA_ID)["name"], 272, (206, 230, 250)),
+               ("ESC 菜单", LOGIC_W - 66, (156, 170, 194))]
+        for txt, tx, col in hud:
+            battle._text(s, self.fonts[2], txt, tx + 1, 4, (6, 8, 16))
+            battle._text(s, self.fonts[2], txt, tx, 3, col)
         if self.flash > 0:
             veil = pygame.Surface((LOGIC_W, LOGIC_H), pygame.SRCALPHA)
             veil.fill((255, 255, 255, min(180, self.flash * 14)))
             s.blit(veil, (0, 0))
+
+    def indoor_overlay(self):
+        """室内光影层（世界尺寸）：沿墙根压暗交代纵深，窗外光斜着落在地板上。"""
+        cache = getattr(self, "_ovl_cache", None)
+        if cache is not None and cache[0] == AREA_ID:
+            return cache[1]
+        rows = MAP_ROWS
+        h, w = len(rows), len(rows[0])
+        surf = pygame.Surface((w * TILE, h * TILE), pygame.SRCALPHA)
+        walls = set("WNIJ") | set("#TFSHMYCB")
+        floors = set("uKUR")
+        for r in range(h):
+            for c in range(w):
+                ch = rows[r][c]
+                if ch == "I":
+                    for k in range(3):
+                        a = 44 - k * 14
+                        if a <= 0:
+                            continue
+                        wd = 26 - k * 7
+                        gx = c * TILE + (TILE - wd) // 2
+                        gy = (r + 1 + k) * TILE
+                        for yy in range(TILE):
+                            aa = int(a * (1 - yy / float(TILE)) ** 1.6)
+                            if aa > 0:
+                                surf.fill((255, 240, 198, aa), (gx, gy + yy, wd, 1))
+                    continue
+                if ch not in floors:
+                    continue
+                for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)):
+                    nr, nc = r + dy, c + dx
+                    if not (0 <= nr < h and 0 <= nc < w):
+                        continue
+                    if rows[nr][nc] not in walls:
+                        continue
+                    # 墙根阴影：八层渐隐，最外两层隔点填充，边界化开不生硬
+                    for d, aa in enumerate((46, 40, 33, 26, 19, 13, 8, 4)):
+                        if aa <= 0:
+                            continue
+                        if dy == -1:
+                            box = pygame.Rect(c * TILE, r * TILE + d, TILE, 1)
+                        elif dy == 1:
+                            box = pygame.Rect(c * TILE, r * TILE + TILE - 1 - d, TILE, 1)
+                        elif dx == -1:
+                            box = pygame.Rect(c * TILE + d, r * TILE, 1, TILE)
+                        else:
+                            box = pygame.Rect(c * TILE + TILE - 1 - d, r * TILE, 1, TILE)
+                        if d < 6:
+                            surf.fill((24, 18, 12, aa), box)
+                        elif box.w == 1:
+                            for yy in range(box.y, box.y + box.h, 2):
+                                surf.fill((24, 18, 12, aa), pygame.Rect(box.x, yy, 1, 1))
+                        else:
+                            for xx in range(box.x, box.x + box.w, 2):
+                                surf.fill((24, 18, 12, aa), pygame.Rect(xx, box.y, 1, 1))
+        self._ovl_cache = (AREA_ID, surf)
+        return surf
+
+    def indoor_light(self):
+        """室内光层：中心偏上的暖光 + 四周渐暗，模拟窗口洒进来的光。"""
+        cache = getattr(self, "_light_cache", None)
+        if cache is not None:
+            return cache
+        w, h = LOGIC_W, LOGIC_H
+        surf = pygame.Surface((w, h), pygame.SRCALPHA)
+        cx, cy = w * 0.5, h * 0.40
+        for y in range(0, h, 2):
+            for x in range(0, w, 2):
+                d = (((x - cx) / (w * 0.62)) ** 2 + ((y - cy) / (h * 0.72)) ** 2) ** 0.5
+                k = max(0.0, min(1.0, (d - 0.55) / 0.90))
+                a = int(k * k * 46)
+                if a > 0:
+                    pygame.draw.rect(surf, (16, 14, 26, a), pygame.Rect(x, y, 2, 2))
+                if d < 0.55:
+                    glm = int((0.55 - d) * 20)
+                    if glm > 0:
+                        pygame.draw.rect(surf, (255, 240, 198, glm), pygame.Rect(x, y, 2, 2))
+        self._light_cache = surf
+        return surf
+
+    DOOR_ICON = (("shop", "card"), ("inn", "bed"), ("house", "door"),
+                 ("gym", "badge"), ("champion", "crown"), ("boss", "star"))
+
+    def draw_gate_marks(self, s, cx, cy):
+        now = pygame.time.get_ticks()
+        pulse = 0.5 + 0.5 * math.sin(now / 430.0)
+        for (ex, ey), ev in EVENTS.items():
+            name = str(ev)
+            if name.startswith("look:"):
+                continue
+            x, y = ex * TILE - cx, ey * TILE - cy
+            if x < -TILE or y < -TILE or x > LOGIC_W or y > LOGIC_H:
+                continue
+            icon = "door"
+            for key, ic in self.DOOR_ICON:
+                if name.startswith(key):
+                    icon = ic
+                    break
+            self._door_plate(s, x, y, icon, pulse)
+        for e in (world.area(AREA_ID).get("exits") or []):
+            if e.get("door"):
+                continue                     # 屋门已由门牌表示
+            if e["to"] in world.INDOOR:
+                continue
+            ex, ey = e["at"]
+            x, y = ex * TILE - cx, ey * TILE - cy
+            if -TILE < x < LOGIC_W and -TILE < y < LOGIC_H:
+                self._door_plate(s, x, y, "exit", pulse)
+
+    def _door_plate(self, s, x, y, icon, pulse):
+        """一格门口的小牌子：底光 + 圆角牌 + 图案"""
+        warm = icon != "exit"
+        base_col = (255, 226, 140) if warm else (130, 214, 250)
+        # 门口光柱：从门里往上散开，隔着半个屏幕也看得见这儿有门
+        beam = pygame.Surface((TILE, 24), pygame.SRCALPHA)
+        ba = int(46 + 34 * pulse)
+        for i in range(24):
+            ww = int(16 + i * 0.6)
+            a = ba - i
+            if a > 0:
+                beam.fill(base_col + (a,), (TILE // 2 - ww // 2, 23 - i, ww, 1))
+        s.blit(beam, (x, y - 16))
+        # 地面光环 + 门前台阶
+        glow = pygame.Surface((TILE, TILE), pygame.SRCALPHA)
+        rw = int(11 + 2 * pulse)
+        rh = int(5 + 1.6 * pulse)
+        ga = int(96 + 60 * pulse)
+        pygame.draw.ellipse(glow, base_col + (ga,),
+                            pygame.Rect(TILE // 2 - rw, TILE - 9 - rh, rw * 2, rh * 2))
+        pygame.draw.ellipse(glow, base_col + (max(0, ga - 26),),
+                            pygame.Rect(TILE // 2 - rw + 3, TILE - 9 - rh + 2, (rw - 3) * 2, (rh - 1) * 2))
+        s.blit(glow, (x, y))
+        pw, ph = 15, 12
+        bx, by = x + (TILE - pw) // 2, y - 7
+        sh = pygame.Surface((pw + 3, ph + 3), pygame.SRCALPHA)
+        pygame.draw.rect(sh, (8, 12, 22, 110), pygame.Rect(0, 0, pw + 3, ph + 3), border_radius=4)
+        s.blit(sh, (bx - 1, by))
+        pygame.draw.rect(s, (26, 34, 54), pygame.Rect(bx, by, pw, ph), border_radius=3)
+        pygame.draw.rect(s, (92, 112, 148), pygame.Rect(bx, by, pw, ph), 1, border_radius=3)
+        edge = (238, 206, 122) if warm else (146, 216, 250)
+        pygame.draw.rect(s, edge, pygame.Rect(bx + 1, by + 1, pw - 2, ph - 2), 1, border_radius=2)
+        if pulse > 0.62:                     # 呼吸高光：牌子自己会亮一下
+            hi = (255, 246, 200) if warm else (206, 244, 255)
+            pygame.draw.rect(s, hi, pygame.Rect(bx + 2, by + 2, pw - 4, 1))
+        if icon == "card":
+            pygame.draw.rect(s, (240, 246, 255), pygame.Rect(bx + 4, by + 3, 7, 7))
+            pygame.draw.rect(s, (86, 128, 190), pygame.Rect(bx + 5, by + 4, 5, 2))
+            pygame.draw.rect(s, (150, 190, 230), pygame.Rect(bx + 5, by + 7, 3, 2))
+        elif icon == "bed":
+            pygame.draw.rect(s, (232, 240, 252), pygame.Rect(bx + 3, by + 6, 9, 3))
+            pygame.draw.rect(s, (150, 186, 228), pygame.Rect(bx + 3, by + 4, 4, 2))
+            pygame.draw.rect(s, (238, 206, 122), pygame.Rect(bx + 3, by + 9, 9, 1))
+        elif icon == "door":
+            pygame.draw.rect(s, (206, 154, 96), pygame.Rect(bx + 5, by + 3, 6, 7))
+            pygame.draw.rect(s, (128, 86, 48), pygame.Rect(bx + 5, by + 3, 6, 7), 1)
+            pygame.draw.rect(s, (248, 226, 150), pygame.Rect(bx + 9, by + 6, 1, 1))
+        elif icon == "badge":
+            pygame.draw.polygon(s, (250, 220, 130), [(bx + 7, by + 2), (bx + 11, by + 6),
+                                                     (bx + 7, by + 10), (bx + 3, by + 6)])
+            pygame.draw.polygon(s, (150, 110, 40), [(bx + 7, by + 3), (bx + 10, by + 6),
+                                                    (bx + 7, by + 9), (bx + 4, by + 6)], 1)
+        elif icon == "crown":
+            pygame.draw.polygon(s, (250, 214, 110), [(bx + 3, by + 9), (bx + 3, by + 4),
+                                                     (bx + 6, by + 7), (bx + 7, by + 3),
+                                                     (bx + 9, by + 7), (bx + 12, by + 4),
+                                                     (bx + 12, by + 9)])
+        elif icon == "star":
+            pygame.draw.polygon(s, (250, 226, 140), [(bx + 7, by + 2), (bx + 9, by + 5),
+                                                     (bx + 12, by + 6), (bx + 9, by + 8),
+                                                     (bx + 10, by + 11), (bx + 7, by + 9),
+                                                     (bx + 4, by + 11), (bx + 5, by + 8),
+                                                     (bx + 2, by + 6), (bx + 5, by + 5)])
+        else:   # exit：向下的门洞箭头
+            pygame.draw.rect(s, (20, 30, 48), pygame.Rect(bx + 4, by + 2, 7, 3))
+            pygame.draw.polygon(s, (150, 220, 252), [(bx + 4, by + 6), (bx + 11, by + 6),
+                                                     (bx + 7.5, by + 10)])
+
+    def draw_door_hint(self):
+        """站在门口时的底部提示条"""
+        if self.msg or self.menu_open:
+            return
+        dl = self.door_link()
+        if not dl:
+            return
+        s = self.logic
+        f2 = self.fonts[2]
+        txt = "%s：%s" % ("回车 出屋" if world.area(AREA_ID).get("indoor") else "回车 进屋", dl["name"])
+        tw, th = f2.size(txt)
+        w, h = tw + 40, 24
+        x, y = (LOGIC_W - w) // 2, LOGIC_H - h - 8
+        pulse = 0.5 + 0.5 * math.sin(pygame.time.get_ticks() / 380.0)
+        panel = pygame.Surface((w, h), pygame.SRCALPHA)
+        pygame.draw.rect(panel, (12, 18, 32, 214), pygame.Rect(0, 0, w, h), border_radius=6)
+        s.blit(panel, (x, y))
+        pygame.draw.rect(s, (110, 132, 170), pygame.Rect(x, y, w, h), 1, border_radius=6)
+        pygame.draw.rect(s, (int(150 + 90 * pulse), int(198 + 50 * pulse), 252),
+                         pygame.Rect(x + 1, y + 1, w - 2, 1))
+        pygame.draw.rect(s, (206, 156, 98), pygame.Rect(x + 10, y + 7, 11, 11), border_radius=2)
+        pygame.draw.rect(s, (128, 84, 46), pygame.Rect(x + 10, y + 7, 11, 11), 1, border_radius=2)
+        pygame.draw.rect(s, (250, 228, 154), pygame.Rect(x + 18, y + 12, 2, 2))
+        battle._text(s, f2, txt, x + 27, y + 6, (250, 242, 212))
 
     def draw_msg(self):
         if not self.msg:
@@ -486,6 +790,7 @@ class Game(object):
 
     def render(self):
         self.draw_map()
+        self.draw_door_hint()
         self.draw_msg()
         if self.menu_open:
             self.draw_menu()
@@ -528,32 +833,262 @@ class Game(object):
                 return n
         return None
 
-    def try_move(self, dx, dy):
-        self.facing = "down" if dy > 0 else ("up" if dy < 0 else ("left" if dx < 0 else "right"))
+    def door_link(self):
+        """脚下或面朝一格若是可进入的门，返回 {to,x,y,need,name}"""
+        d = {"down": (0, 1), "up": (0, -1), "left": (-1, 0), "right": (1, 0)}
+        dx, dy = d.get(self.facing, (0, 1))
+        for qx, qy in ((self.px, self.py), (self.px + dx, self.py + dy)):
+            hit = world.door_at(AREA_ID, qx, qy)
+            if hit:
+                lk = world.exit_at(AREA_ID, qx, qy)
+                need = lk[3] if lk else 0
+                return {"to": hit[0], "x": hit[1], "y": hit[2],
+                        "need": need, "name": world.door_name(hit[0])}
+        return None
+
+    def event_here(self):
+        """先看脚下，再看面朝的那一格：柜台、货架、招牌都可以"对着"看。"""
+        name = EVENTS.get((self.px, self.py))
+        if name:
+            return name
+        d = {"down": (0, 1), "up": (0, -1), "left": (-1, 0), "right": (1, 0)}
+        dx, dy = d.get(self.facing, (0, 1))
+        return EVENTS.get((self.px + dx, self.py + dy))
+
+    def do_event(self, ev_name):
+        """事件分发：观察类事件给一段文字，功能类事件开对应界面。"""
+        if not ev_name:
+            self.show_text(self.tile_hint())
+            return
+        if ev_name.startswith("look:"):
+            self.show_text(world.look_text(ev_name.split(":", 1)[1]))
+            return
+        if ev_name == "shop":
+            self.open_shop()
+            return
+        if ev_name == "inn":
+            self.open_inn()
+            return
+        if ev_name.startswith("house:"):
+            self.show_text("门是虚掩着的，屋里有说话声。站到门口按回车推门进去。")
+            return
+        if ev_name.startswith("gym:"):
+            self._enter_gym(int(ev_name.split(":")[1]))
+            return
+        if ev_name == "champion":
+            self._challenge_champion()
+            return
+        if ev_name == "boss":
+            self.show_text("决斗王的城堡。挑战最强决斗者，准备好了吗？")
+            self.start_duel("决斗王", "BOSS", True)
+            return
+        self.show_text(self.tile_hint())
+
+    def can_step(self, dx, dy):
+        """目标格能不能踏入：返回 (ok, 地形字符, 出口链接)。"""
         nx, ny = self.px + dx, self.py + dy
         ch = self.tile_at(nx, ny)
         if ch in SOLID:
+            return False, ch, None
+        for n in NPCS:
+            if n["x"] == nx and n["y"] == ny:
+                return False, ch, None
+            st = n.get("st")
+            if st and st["tx"] == nx and st["ty"] == ny:
+                return False, ch, None
+        return True, ch, world.exit_at(AREA_ID, nx, ny)
+
+    def enter_area(self, to_area, tx, ty):
+        """跨区域：不做滑行，直接落到新区域出生点（避免滑过地图边缘）。"""
+        set_area(self.data, to_area, (tx, ty))
+        self.gate = None
+        self.px, self.py = self.data["x"], self.data["y"]
+        self.mv = None
+        self.fx, self.fy = self.px * TILE, self.py * TILE
+        self.walk_phase = 0
+        self.step += 1
+        self.steps_since_enc = 0
+        write_save(self.data)
+        self.say(world.enter_text(to_area))
+
+    def start_step(self, dx, dy):
+        """开始一格的滑行（真机主循环调用）。返回是否成功起步。"""
+        self.facing = "down" if dy > 0 else ("up" if dy < 0 else ("left" if dx < 0 else "right"))
+        ok, ch, link = self.can_step(dx, dy)
+        if not ok:
             return False
-        if any(n["x"] == nx and n["y"] == ny for n in NPCS):
-            return False
-        link = world.exit_at(AREA_ID, nx, ny)
         if link is not None:
-            to_area, tx, ty, need = link
+            to_area, tx, ty, need = link[0], link[1], link[2], link[3]
+            is_door = bool(link[4]) if len(link) > 4 else False
             have = len(current_badges(self.data))
             if need and have < need:
                 self.say(world.need_text(need, have))
                 return False
-            set_area(self.data, to_area, (tx, ty))
-            self.px, self.py = self.data["x"], self.data["y"]
-            self.step += 1
-            self.steps_since_enc = 0
-            write_save(self.data)
-            self.say(world.enter_text(to_area))
-            return True
-        self.px, self.py = nx, ny
-        self.step += 1
-        self.data["x"], self.data["y"] = self.px, self.py
+            if is_door:
+                # 屋子不是踩上去就进：先站到门口的台阶，按回车才推门
+                self.gate = (to_area, tx, ty)
+            else:
+                self.enter_area(to_area, tx, ty)
+                return True
+        # 连续坐标以当前实际像素位置为基准：跨格时不停顿、不重置
+        if getattr(self, "fx", None) is None:
+            self.fx, self.fy = self.px * TILE, self.py * TILE
+        self.mv = {"tx": self.px + dx, "ty": self.py + dy}
+        self.walk_phase = 1
         return True
+
+    def finish_step(self):
+        """一格滑行结束：落位、写存档坐标、步数 +1（遇敌由主循环判定）。"""
+        mv = getattr(self, "mv", None)
+        self.mv = None
+        if not mv:
+            return
+        self.px, self.py = mv["tx"], mv["ty"]
+        self.fx, self.fy = self.px * TILE, self.py * TILE
+        self.data["x"], self.data["y"] = self.px, self.py
+        self.step += 1
+        self.walk_phase = 0
+
+    def update_movement(self, dt_ms, hold=None):
+        """每帧按"距离"推进，而不是每格重新计时。
+
+        budget 是本帧可走的像素数（dt*TILE/MOVE_MS）。走完一格还有剩，就在同一帧
+        接着走下一格，所以连续行走时速度恒定、格子边界没有停顿。
+        返回 True 表示这一帧至少走完了一格（主循环据此判定遇敌）。
+        """
+        if hold is None:
+            hold = getattr(self, "hold", (0, 0))
+        if dt_ms > 60:                 # 卡帧兜底：不要因为掉帧一下滑好几格
+            dt_ms = 60
+        dt_ms = float(dt_ms)
+        speed = TILE / MOVE_MS         # 像素/毫秒
+        # 起步给一段极短的加速斜坡：按住方向键的第一格从 45% 速度平滑升到全速，
+        # 之后连续走时不再有速度变化，所以既没有"顿一下"，也不会一按就窜出去。
+        holding = bool(hold[0] or hold[1])
+        if holding and getattr(self, "mv", None) is None:
+            self.spd = min(speed, getattr(self, "spd", speed) +
+                           speed * dt_ms / ACCEL_MS)
+        else:
+            self.spd = speed
+        budget = dt_ms * self.spd
+        done_any = False
+        guard = 0
+        while budget > 0.0001 and guard < 4:
+            guard += 1
+            if getattr(self, "mv", None) is None:
+                dx, dy = hold
+                if not (dx or dy):
+                    break
+                if not self.start_step(dx, dy):
+                    break
+                if getattr(self, "mv", None) is None:   # 跨区域了，本帧到此为止
+                    break
+                self.walk_phase = 1
+            mv = self.mv
+            gx, gy = mv["tx"] * TILE, mv["ty"] * TILE
+            rem_x, rem_y = gx - self.fx, gy - self.fy
+            need = abs(rem_x) + abs(rem_y)
+            if need <= budget:
+                self.fx, self.fy = float(gx), float(gy)
+                budget -= need
+                self.finish_step()
+                done_any = True
+                continue
+            # 本帧走不完：按剩余距离推进（同一轴，不会斜走）
+            if rem_x > 0:
+                self.fx += min(budget, rem_x)
+            elif rem_x < 0:
+                self.fx -= min(budget, -rem_x)
+            if rem_y > 0:
+                self.fy += min(budget, rem_y)
+            elif rem_y < 0:
+                self.fy -= min(budget, -rem_y)
+            budget = 0.0
+        self.footstep += dt_ms
+        mv = getattr(self, "mv", None)
+        if mv is not None:
+            # 两拍步态：直接由"格内进度"决定换脚，和位移严格同步，
+            # 不会因为掉帧或加速斜坡把步子和脚步错开。
+            need = (abs(mv["tx"] * TILE - self.fx) +
+                    abs(mv["ty"] * TILE - self.fy))
+            t = max(0.0, min(1.0, 1.0 - need / float(TILE)))
+            self.walk_phase = 1 if t < 0.5 else 2
+        else:
+            self.walk_phase = 0
+            self.spd = TILE / MOVE_MS
+        return done_any
+
+    def try_move(self, dx, dy):
+        """兼容接口：立刻走完一整格（自检脚本与事件逻辑都直接调它）。
+        真机走的是 start_step + update_movement 的补间路径。"""
+        if not self.start_step(dx, dy):
+            return False
+        if getattr(self, "mv", None) is not None:
+            self.finish_step()
+        return True
+
+    def update_npcs(self, dt_ms):
+        """NPC 自主行动：想一会儿，然后换个方向或走一格（最多离出生点两格）。
+        走位时长 NPC_MS，和玩家的补间一样是连续的，看起来像在溜达而不是瞬移。"""
+        if dt_ms > 60:
+            dt_ms = 60
+        dt_ms = float(dt_ms)
+        px, py = self.px, self.py
+        for n in NPCS:
+            st = n.get("st")
+            if st:
+                st["t"] += dt_ms / NPC_MS
+                if st["t"] >= 1.0:
+                    n["x"], n["y"] = st["tx"], st["ty"]
+                    n["face"] = st["face"]
+                    n["st"] = None
+                    n["think"] = 700 + random.randrange(1500)
+                continue
+            n["think"] = n.get("think", 600 + random.randrange(1800)) - dt_ms
+            if n["think"] > 0:
+                continue
+            hx = n.get("hx", n["x"])
+            hy = n.get("hy", n["y"])
+            n["hx"], n["hy"] = hx, hy
+            away = abs(n["x"] - hx) + abs(n["y"] - hy)
+            if away >= 2 or random.random() < 0.45:
+                # 站一会儿，顺便换个朝向
+                n["face"] = random.choice(("down", "up", "left", "right"))
+                n["think"] = 800 + random.randrange(1700)
+                continue
+            dirs = [("down", 0, 1), ("up", 0, -1), ("left", -1, 0), ("right", 1, 0)]
+            random.shuffle(dirs)
+            moved = False
+            for face, dx, dy in dirs:
+                tx, ty = n["x"] + dx, n["y"] + dy
+                if tx < 1 or ty < 1 or tx >= MAP_W - 1 or ty >= MAP_H - 1:
+                    continue
+                ch = self.tile_at(tx, ty)
+                if ch in SOLID:
+                    continue
+                if (tx, ty) == (px, py) or EVENTS.get((tx, ty)):
+                    continue
+                busy = False
+                for o in NPCS:
+                    if o is n:
+                        continue
+                    if (o["x"], o["y"]) == (tx, ty):
+                        busy = True
+                        break
+                    ost = o.get("st")
+                    if ost and (ost["tx"], ost["ty"]) == (tx, ty):
+                        busy = True
+                        break
+                if busy:
+                    continue
+                n["st"] = {"fx": n["x"], "fy": n["y"], "tx": tx, "ty": ty,
+                           "t": 0.0, "face": face}
+                n["face"] = face
+                moved = True
+                break
+            if not moved:
+                n["face"] = random.choice(("down", "up", "left", "right"))
+                n["think"] = 900 + random.randrange(1600)
 
     def check_encounter(self):
         if self.tile_at(self.px, self.py) != "G":
@@ -1059,10 +1594,27 @@ class Game(object):
 
     def run(self):
         clock = pygame.time.Clock()
-        move_delay = 150
-        last_move = 0
         while self.running:
+            dt = clock.tick(60)
             now = pygame.time.get_ticks()
+            # 先采样方向键，再把"按住的方向"交给补间推进：
+            # 走完一格当场在同一帧接手下一格，格子边界不留空帧
+            keys = pygame.key.get_pressed()
+            hx = hy = 0
+            if keys[pygame.K_LEFT] or keys[pygame.K_a]:
+                hx = -1
+            elif keys[pygame.K_RIGHT] or keys[pygame.K_d]:
+                hx = 1
+            elif keys[pygame.K_UP] or keys[pygame.K_w]:
+                hy = -1
+            elif keys[pygame.K_DOWN] or keys[pygame.K_s]:
+                hy = 1
+            self.hold = (hx, hy) if not (self.msg or self.menu_open) else (0, 0)
+            # 每帧推进滑行补间；走到位才结算这一步（遇敌、事件都在到位后判定）
+            if not (self.msg or self.menu_open):
+                if self.update_movement(dt, self.hold):
+                    self.check_encounter()
+                self.update_npcs(dt)
             events = pygame.event.get()
             for ev in events:
                 if ev.type == pygame.QUIT:
@@ -1106,47 +1658,24 @@ class Game(object):
                         continue
                     if ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
                         n = self.npc_here() or self.npc_facing()
+                        dl = self.door_link()
                         if n:
                             self.show_text("%s：%s" % (n["name"], n["line"]))
                             if n.get("deck"):
                                 self.start_duel(n["name"], n["deck"], False)
-                        else:
-                            ev_name = EVENTS.get((self.px, self.py))
-                            if ev_name == "shop":
-                                self.open_shop()
-                            elif ev_name == "inn":
-                                self.open_inn()
-                            elif ev_name and ev_name.startswith("house:"):
-                                self.show_text("屋里飘出饭菜的香气。主人笑着说：\n\"旅行者，路上小心。\"")
-                            elif ev_name and ev_name.startswith("gym:"):
-                                self._enter_gym(int(ev_name.split(":")[1]))
-                            elif ev_name == "champion":
-                                self._challenge_champion()
-                            elif ev_name == "boss":
-                                self.show_text("决斗王的城堡。挑战最强决斗者，准备好了吗？")
-                                self.start_duel("决斗王", "BOSS", True)
+                        elif dl:
+                            have = len(current_badges(self.data))
+                            if dl["need"] and have < dl["need"]:
+                                self.show_text(world.need_text(dl["need"], have))
                             else:
-                                self.show_text(self.tile_hint())
+                                self.enter_area(dl["to"], dl["x"], dl["y"])
+                        else:
+                            self.do_event(self.event_here())
             if not self.running or self.msg or self.menu_open:
                 self.render()
-                clock.tick(30)
                 continue
-            keys = pygame.key.get_pressed()
-            dx = dy = 0
-            if keys[pygame.K_LEFT] or keys[pygame.K_a]:
-                dx = -1
-            elif keys[pygame.K_RIGHT] or keys[pygame.K_d]:
-                dx = 1
-            elif keys[pygame.K_UP] or keys[pygame.K_w]:
-                dy = -1
-            elif keys[pygame.K_DOWN] or keys[pygame.K_s]:
-                dy = 1
-            if (dx or dy) and now - last_move > move_delay:
-                last_move = now
-                if self.try_move(dx, dy):
-                    self.check_encounter()
+            # 起步与接手都在 update_movement 里完成，这里只管画
             self.render()
-            clock.tick(60)
         write_save(self.data)
         pygame.quit()
 
@@ -1170,6 +1699,25 @@ class Game(object):
             "Y": "道馆，门前按回车挑战馆主。",
             "C": "冠军之门，集齐 8 枚徽章才会打开。",
             "o": "石灯静静地亮着。",
+            # ---- 室内
+            "u": "木地板，走起来有一点吱呀声。",
+            "K": "石砖地，扫得很干净。",
+            "y": "门槛，跨过去就回到街上。",
+            "W": "墙，靠着很凉。",
+            "U": "地毯，脚感很软。",
+            "t": "桌上摆着盘子、杯子和一支蜡烛。",
+            "c": "一把木椅子，坐面被磨得发亮。",
+            "V": "书架上塞满了卡册和图鉴。",
+            "z": "床铺整理得很整齐，被子是蓝格子的。",
+            "Z": "灶上的锅还热着，柴火噼啪响。",
+            "Q": "柜台，台面上摆着卡包和收银盒。",
+            "X": "抽屉柜，铜拉手上有一点灰。",
+            "b": "木桶，桶盖上有水痕。",
+            "x": "木箱，钉子有点生锈。",
+            "i": "木牌上的字被雨水洗得发白。",
+            "l": "长椅，坐一会儿再走吧。",
+            "p": "路灯亮着暖黄的光。",
+            "j": "一块大石头，爬不上去。",
         }
         return hints.get(ch, "这里是%s。" % world.area(AREA_ID)["name"])
 
@@ -1240,6 +1788,10 @@ def _focus_existing_window():
 
 def main():
     game = Game()
+    try:
+        cover.play_cover(game.screen, pygame.time.Clock())
+    except Exception:
+        pass
     if len(cd.MONSTER_LIST) < 100:
         game.say("首次启动，正在从网络下载卡池……")
         game.present()
