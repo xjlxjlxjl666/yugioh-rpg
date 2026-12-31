@@ -27,6 +27,7 @@ MAX_TRAP_SET = 3                 # 盖放（陷阱）区上限
 LP_MAX = 8000
 ESCAPE = "escape"                # run_duel 返回值：玩家主动逃跑（既非胜利也非失败）
 ESCAPE_LABEL = "逃跑"            # 指令菜单最后一条
+DRAW = "draw"                    # run_duel 返回值：双方同时归零，判为平局
 
 # ---------- GBA 色板 ----------
 C_SKY_1 = (46, 74, 128)
@@ -87,6 +88,39 @@ PLR_TRAP_Y = 246
 
 class _QuitGame(Exception):
     pass
+
+
+class _DuelOver(Exception):
+    """结算过程中出现胜负条件时抛出，用于立刻终止整场决斗。
+
+    win 取 True / False / DRAW，reason 是给玩家看的判定原因。
+    由 run_duel 统一接住并走 _finish 收尾，因此无论伤害来自魔法、陷阱反弹、
+    贯穿还是直接攻击，只要 LP 归零就会当场结束，不会出现负数 LP 继续打。
+    """
+
+    def __init__(self, win, reason):
+        Exception.__init__(self, "%s:%s" % (win, reason))
+        self.win = win
+        self.reason = reason
+
+
+def judge_duel(view):
+    """统一胜负判定：任何 LP / 卡组变化结算完成后都必须调用一次。
+
+    顺序：先看双方是否同时达成必败条件（按规则记为平局，不会既算赢又算输），
+    再依次判定玩家失败、对手失败。命中条件时抛 _DuelOver 立即结束决斗。
+    """
+    p_why = view.player.lose_reason()
+    r_why = view.rival.lose_reason()
+    if p_why and r_why:
+        raise _DuelOver(DRAW, "双方同时倒下（你：%s／对手：%s）" % (p_why, r_why))
+    if p_why:
+        raise _DuelOver(False, p_why)
+    if r_why:
+        raise _DuelOver(True, r_why)
+
+
+_judge = judge_duel
 
 
 # ---------- 基础 ----------
@@ -1103,6 +1137,7 @@ def _resolve_attack(view, atk, tgt):
         view.msg_log.append("%s 直接攻击！对手 LP -%d" % (atk.name, dmg))
         _float_text(view, "-%d" % dmg, LOGIC_W // 2, RIVAL_MON_Y + 10, C_RED)
         _shake_flash(view, True)
+        _judge(view)
         return
     if getattr(tgt, "face_down", False):
         tgt.face_down = False
@@ -1116,6 +1151,7 @@ def _resolve_attack(view, atk, tgt):
             rival.lp -= diff
             view.msg_log.append("%s 击破 %s，对手 LP -%d" % (atk.name, tgt.name, diff))
             _float_text(view, "-%d" % diff, LOGIC_W // 2, RIVAL_MON_Y + 10, C_RED)
+            _judge(view)
         elif diff < 0:
             player.field.remove(atk)
             player.grave.append(atk)
@@ -1123,6 +1159,7 @@ def _resolve_attack(view, atk, tgt):
             view.msg_log.append("%s 被 %s 击破，你 LP -%d" % (atk.name, tgt.name, -diff))
             _float_text(view, "-%d" % (-diff), LOGIC_W // 2, PLR_MON_Y + 10, C_RED)
             _shake_flash(view, False)
+            _judge(view)
         else:
             rival.field.remove(tgt)
             rival.grave.append(tgt)
@@ -1138,12 +1175,14 @@ def _resolve_attack(view, atk, tgt):
             rival.lp -= dmg
             view.msg_log.append("%s 贯穿防御 %s，对手 LP -%d" % (atk.name, tgt.name, dmg))
             _float_text(view, "-%d" % dmg, LOGIC_W // 2, RIVAL_MON_Y + 10, C_RED)
+            _judge(view)
         elif atk.atk < tgt.df:
             dmg = tgt.df - atk.atk
             player.lp -= dmg
             view.msg_log.append("%s 未突破 %s 防御，你 LP -%d" % (atk.name, tgt.name, dmg))
             _float_text(view, "-%d" % dmg, LOGIC_W // 2, PLR_MON_Y + 10, C_RED)
             _shake_flash(view, False)
+            _judge(view)
         else:
             view.msg_log.append("%s 与 %s 对峙，未分胜负" % (atk.name, tgt.name))
 
@@ -1200,6 +1239,7 @@ def _activate_trap(view, owner, trap, attacker=None):
             _float_text(view, "-%d" % attacker.atk, LOGIC_W // 2,
                         RIVAL_MON_Y if owner is view.player else PLR_MON_Y, C_RED)
             _shake_flash(view, owner is view.player)
+            _judge(view)
         _trap_settle_tick(view)
         return "negate"
     if eff == "destroy_attacker":
@@ -1235,6 +1275,7 @@ def _activate_trap(view, owner, trap, attacker=None):
         got = owner.draw(int(trap.amount or 1))
         view.msg_log.append("%s：抽了 %d 张卡" % (trap.name, len(got)))
         _trap_settle_tick(view)
+        _judge(view)
         return "done"
     return "done"
 
@@ -1381,9 +1422,11 @@ def _do_spell(view, card, idx):
         rival.lp -= card.amount
         view.msg_log.append("对手 LP -%d" % card.amount)
         _float_text(view, "-%d" % card.amount, LOGIC_W // 2, RIVAL_MON_Y, C_RED)
+        _judge(view)
     elif card.effect == "draw":
         got = player.draw(card.amount)
         view.msg_log.append("抽了 %d 张卡" % len(got))
+        _judge(view)
     elif card.effect == "destroy_all":
         n = len(player.field) + len(rival.field)
         for side in (player, rival):
@@ -1527,6 +1570,7 @@ def _ai_turn(view):
         elif spell.effect == "damage":
             player.lp -= spell.amount
             _float_text(view, "-%d" % spell.amount, LOGIC_W // 2, PLR_MON_Y, C_RED)
+            _judge(view)
         elif spell.effect == "destroy_opp":
             for m in list(player.field):
                 player.field.remove(m)
@@ -1617,6 +1661,7 @@ def _ai_turn(view):
                     view.player.lp -= dmg
                     view.msg_log.append("你 LP -%d" % dmg)
                     _float_text(view, "-%d" % dmg, LOGIC_W // 2, PLR_MON_Y, C_RED)
+                    _judge(view)
                 if player.lose_reason():
                     return
                 if m is None:
@@ -1639,6 +1684,7 @@ def _ai_turn(view):
                 view.msg_log.append("%s 直接攻击！你 LP -%d" % (m.name, m.atk))
                 _float_text(view, "-%d" % m.atk, LOGIC_W // 2, PLR_MON_Y, C_RED)
                 _shake_flash(view, False)
+                _judge(view)
                 if player.lose_reason():
                     return
             _wait(100)
@@ -1646,10 +1692,13 @@ def _ai_turn(view):
 
 # ---------- 主流程 ----------
 def run_duel(screen, fonts, player_deck, rival_name, rival_deck):
-    """返回 True=胜利 / False=失败 / ESCAPE=玩家逃跑 / None=退出游戏"""
+    """返回 True=胜利 / False=失败 / DRAW=平局 / ESCAPE=玩家逃跑 / None=退出游戏"""
     view = DuelView(screen, fonts, Duelist("你", player_deck), Duelist(rival_name, rival_deck, True))
     try:
         return _run(view)
+    except _DuelOver as over:
+        # 任何结算点判定出的胜负都在这里统一收尾，保证 LP≤0 立刻结束、不留残局
+        return _finish(view, over.win, over.reason)
     except _QuitGame:
         return None
 
@@ -1681,6 +1730,7 @@ def _run(view):
         view.msg_log.append("抽卡：%s" % (got[0].brief() if got else "卡组已空"))
         _draw(view)
         _wait(320)
+        _judge(view)                # 抽卡后卡组耗尽且已无战力 → 立刻判定
         # 盖放的强欲之瓶：自己的抽卡阶段自动发动（效果明确、无需选择）
         for t in list(getattr(player, "traps", [])):
             if _trap_usable(t, view) and cd.TRAP_TIMING.get(t.effect) == "own_main":
@@ -1743,6 +1793,7 @@ def _run(view):
         view.phase = "DP"
         got = rival.draw(1)
         view.msg_log.append("对手抽卡 %d 张" % len(got))
+        _judge(view)                # 对手抽卡后若无战力可战，同样立刻判定
         for t in list(getattr(rival, "traps", [])):
             if _trap_usable(t, view) and cd.TRAP_TIMING.get(t.effect) == "own_main":
                 _activate_trap(view, rival, t)
@@ -1837,12 +1888,15 @@ def _abort_duel(view):
 
 
 def _finish(view, win, reason):
-    txt = "决斗胜利！" if win else "决斗失败…"
+    if win == DRAW:
+        txt, col = "决斗平局", C_BLUE
+    else:
+        txt, col = ("决斗胜利！" if win else "决斗失败…"), (C_GOLD if win else C_RED)
     view.items = []
     view.detail = None
     view.hl_side = None
     view.msg_log.append("%s（%s）" % (txt, reason))
-    _turn_banner(view, txt, C_GOLD if win else C_RED)
+    _turn_banner(view, txt, col)
     view.draw()
     _present(view.screen)
     _wait(600)

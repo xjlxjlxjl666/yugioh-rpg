@@ -330,7 +330,8 @@ class Game(object):
         # 兼容外部构造的 Game 对象（自检脚本用 __new__ 手填字段）：缺层时懒补
         for _attr, _builder in (("blend", gfx.build_blend),
                                 ("objects", gfx.build_objects),
-                                ("noise", gfx.build_noise)):
+                                ("noise", gfx.build_noise),
+                                ("rails", gfx.build_rails)):
             if not hasattr(self, _attr):
                 setattr(self, _attr, _builder())
         s = self.logic
@@ -377,14 +378,32 @@ class Game(object):
                 info = self.objects.get(ch)
                 if info is None:
                     continue
-                # 双格宽建筑只在最左格绘制一次，避免相邻两格各画一栋
-                if ch in gfx.BUILDINGS and c > 0 and rows[r][c - 1] == ch:
+                # 双格宽立面只在最左格绘制一次，避免相邻两格各画一栋
+                if ch in gfx.BUILDINGS and c > 0 and rows[r][c - 1] in gfx.BUILDINGS:
                     continue
                 vs = info["v"]
                 surf = vs[(r * 5 + c * 3) % len(vs)]
+                # 道馆：按门口位置查徽章 id，换用对应属性配色与图腾的立面
+                gv = info.get("gym_v")
+                if gv:
+                    gm = (world.gym_at_door(AREA_ID, c, r + 1)
+                          or world.gym_at_door(AREA_ID, c, r + 2))
+                    if gm:
+                        surf = gv.get(gm.get("id")) or surf
                 if surf is None:
                     continue
                 s.blit(surf, (c * TILE - cx + info["ox"], r * TILE - cy + info["oy"]))
+                # 木桥：临水那一侧补上栏杆，桥面本身保持连续
+                if ch == "=":
+                    for side, (dx, dy) in (("t", (0, -1)), ("b", (0, 1)),
+                                           ("l", (-1, 0)), ("r", (1, 0))):
+                        nx, ny = c + dx, r + dy
+                        nb = rows[ny][nx] if (0 <= ny < len(rows) and
+                                              0 <= nx < len(rows[0])) else "~"
+                        if nb in ("~", "s"):
+                            rail = self.rails.get(side)
+                            if rail is not None:
+                                s.blit(rail, (c * TILE - cx, r * TILE - cy))
         # 4) 事件格上的闪烁箭头（门牌位置）
         ph = (pygame.time.get_ticks() // 400) % 2
         for (ex, ey) in EVENTS:
@@ -569,6 +588,10 @@ class Game(object):
         if result == battle.ESCAPE:
             # 逃跑：既不算胜利也不算失败，胜场/金币/卡组/存档一律不动，直接回地图
             self.show_text("你逃离了决斗……回到原来的地方。胜负、金币与卡组都没有变化。")
+            return
+        if result == battle.DRAW:
+            # 平局：双方同时归零，胜负都不计，徽章/胜场/金币一律不动，可立刻重来
+            self.show_text("决斗以平局收场……双方同时倒下。\n胜负未分，金币、胜场与徽章都没有变化。")
             return
         if result:
             gain = 500 if boss else (200 + random.randint(0, 100))
