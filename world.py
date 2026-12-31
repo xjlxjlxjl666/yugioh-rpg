@@ -17,7 +17,9 @@ import random
     S  卡店      H  旅馆      M  民居      Y  道馆
     C  冠军之门  B  旧城堡
     R  岩地（冠军之路）
-    o  石灯（不可走）
+    d  木栈道 / 码头（可走）
+    o  石灯（不可走）  p 路灯  l 长椅  b 木桶  x 木箱  i 路牌  j 大石（均不可走）
+    q  花丛  w  碎石  e  苔痕  h  草簇  m  蘑菇  n  碎瓦（均可走装饰）
     <  >  ^  v   区域出口（可走，踩上去即换区）
 
 所有区域都由程序化绘制生成（见 tileset.py），不引入任何外部图片。
@@ -26,9 +28,9 @@ import random
 AREA_W, AREA_H = 40, 20
 START_AREA = "town_home"
 
-SOLID = set("#TFSHMYCB~o")
+SOLID = set("#TFSHMYCB~o") | set("blxjip")
 EXIT_CHARS = ("<", ">", "^", "v")
-GROUND_CHARS = set(",.GPf=R") | set(EXIT_CHARS)
+GROUND_CHARS = set(",.GPf=Rd") | set(EXIT_CHARS)
 
 # ---------------------------------------------------------------- 8 个道馆
 GYMS = [
@@ -125,26 +127,228 @@ def _clear_water_objs(g):
                 g[y][x] = "~"
 
 
+def _prune_orphans(g):
+    """连通性兜底：若新撒的不可走道具切断了草地，把挡路的那件道具换回可走装饰。"""
+    h, w = len(g), len(g[0])
+    DECO_ANY = set("blxjip")
+    REPL = {"b": "w", "x": "w", "l": "e", "p": "e", "i": "w", "j": "n"}
+
+    def walk(x, y):
+        return g[y][x] not in SOLID
+
+    def comps():
+        seen = set()
+        out = []
+        for y in range(h):
+            for x in range(w):
+                if (x, y) in seen or not walk(x, y):
+                    continue
+                comp = set()
+                q = [(x, y)]
+                seen.add((x, y))
+                while q:
+                    cx, cy = q.pop()
+                    comp.add((cx, cy))
+                    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        nx, ny = cx + dx, cy + dy
+                        if 0 <= nx < w and 0 <= ny < h and (nx, ny) not in seen \
+                                and walk(nx, ny):
+                            seen.add((nx, ny))
+                            q.append((nx, ny))
+                out.append(comp)
+        return out
+
+    for _ in range(80):
+        cs = comps()
+        if len(cs) <= 1:
+            return
+        cs.sort(key=len, reverse=True)
+        opened = False
+        for comp in cs[1:]:
+            for (x, y) in comp:
+                for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    nx, ny = x + dx, y + dy
+                    if 0 <= nx < w and 0 <= ny < h and g[ny][nx] in DECO_ANY:
+                        g[ny][nx] = REPL.get(g[ny][nx], ",")
+                        opened = True
+                        break
+                if opened:
+                    break
+            if opened:
+                break
+        if not opened:
+            for comp in cs[1:]:
+                for (x, y) in comp:
+                    g[y][x] = "#"
+            return
+
+
 def _decorate(g, name, events, npcs, exits):
-    """在可走的草地上撒可走装饰（花丛 / 碎石 / 苔），不影响碰撞与连通"""
+    """在可走地面上撒装饰、在草地与广场周边布置物件：
+    草簇 / 花丛 / 碎石 / 苔痕 / 蘑菇（可走），树 / 栅栏 / 路灯 / 长椅 / 木桶 / 木箱 /
+    路牌 / 大石（不可走）。全部靠程序化规则生成，最后做连通性兜底，保证不挡路。"""
+    h, w = len(g), len(g[0])
     rng = random.Random(sum(ord(c) for c in name) * 7919 + 13)
     keep = set(events.keys())
     for n in npcs:
         keep.add((n["x"], n["y"]))
     for e in exits:
         keep.add(e["at"])
-    h, w = len(g), len(g[0])
+    guard = set()
+    for (x, y) in list(keep):
+        for dy in (-2, -1, 0, 1, 2):
+            for dx in (-2, -1, 0, 1, 2):
+                guard.add((x + dx, y + dy))
+    rock_floor = sum(r.count("R") for r in g) > 140          # 岩窟 / 冠军之路这类石地场景
+    deep_only = name in ("冠军之路", "冠军之厅")
+
+    def is_grass(x, y):
+        return 1 <= x < w - 1 and 1 <= y < h - 1 and g[y][x] == ","
+
+    def free(x, y):
+        return is_grass(x, y) and (x, y) not in guard
+
+    # ---- 可走装饰：成簇生长（花丛 / 草簇 / 苔痕各自成片），而不是整屏均匀噪点
+    def cluster(ch, centers, rad, prob):
+        for _ in range(centers):
+            cx = rng.randrange(2, w - 2)
+            cy = rng.randrange(2, h - 2)
+            for dy in range(-rad, rad + 1):
+                for dx in range(-rad, rad + 1):
+                    x, y = cx + dx, cy + dy
+                    if not (1 <= x < w - 1 and 1 <= y < h - 1):
+                        continue
+                    if g[y][x] != "," or (x, y) in guard:
+                        continue
+                    if abs(dx) == rad and abs(dy) == rad:
+                        continue
+                    if rng.random() < prob:
+                        g[y][x] = ch
+
+    cluster("h", w * h // 34, 2, 0.58)        # 草簇成片
+    cluster("q", w * h // 50, 1, 0.52)        # 花丛成片
+    cluster("e", w * h // 80, 1, 0.38)        # 苔痕成片（少而浅）
+    cluster("m", w * h // 150, 1, 0.45)       # 蘑菇零星成双
+    # 碎石与碎瓦：散落但常两颗一组
+    for _ in range(w * h // 22):
+        x, y = rng.randrange(2, w - 2), rng.randrange(2, h - 2)
+        if g[y][x] == "," and (x, y) not in guard:
+            g[y][x] = "w" if rng.random() < 0.7 else "n"
+            if rng.random() < 0.4:
+                nx = x + rng.choice((-1, 1))
+                if 1 <= nx < w - 1 and g[y][nx] == "," and (nx, y) not in guard:
+                    g[y][nx] = "w"
+
+    if rock_floor:
+        # 石地场景：只撒碎瓦与大石，保持洞窟的冷硬感
+        for y in range(1, h - 1):
+            for x in range(1, w - 1):
+                if g[y][x] != "R":
+                    continue
+                r = rng.random()
+                if r < 0.05:
+                    g[y][x] = "n"
+                elif r < 0.075 and not deep_only:
+                    g[y][x] = "j"
+        _prune_orphans(g)
+        return
+
+    # ---- 边界树墙：让区域看起来是"被林子围住的通道"，不再是空旷大草地
+    for x in range(1, w - 1):
+        for y in (1, h - 2):
+            if (x, y) in guard or g[y][x] != ",":
+                continue
+            if any((x, yy) in keep for yy in (0, 1, h - 2, h - 1)):
+                continue
+            if rng.random() < 0.68:
+                g[y][x] = "T"
+    for y in range(2, h - 2):
+        for x in (1, w - 2):
+            if (x, y) in guard or g[y][x] != ",":
+                continue
+            if any((xx, y) in keep for xx in (0, 1, w - 2, w - 1)):
+                continue
+            if rng.random() < 0.5:
+                g[y][x] = "T"
+
+    # ---- 林间树丛：成片生长，中间留缺口
+    for _ in range(max(3, w * h // 210)):
+        cx = rng.randrange(2, w - 2)
+        cy = rng.randrange(2, h - 2)
+        for _ in range(rng.randrange(2, 5)):
+            x = cx + rng.randrange(-1, 2)
+            y = cy + rng.randrange(-1, 2)
+            if free(x, y):
+                g[y][x] = "T"
+    # ---- 灌木与花丛点缀
+    for _ in range(w * h // 40):
+        x, y = rng.randrange(1, w - 1), rng.randrange(1, h - 1)
+        if free(x, y):
+            g[y][x] = "f" if rng.random() < 0.55 else "q"
+
+    # ---- 栅栏：沿草地边缘成段，做出"围起来的院子"的感觉
+    for _ in range(3):
+        y = rng.randrange(2, h - 3)
+        x0 = rng.randrange(2, w - 8)
+        if g[y][x0] != ",":
+            continue
+        for k in range(3 + rng.randrange(4)):
+            if free(x0 + k, y):
+                g[y][x0 + k] = "F"
+
+    # ---- 广场与建筑周边的生活道具
     for y in range(1, h - 1):
         for x in range(1, w - 1):
-            if g[y][x] != "," or (x, y) in keep:
+            if g[y][x] not in ("P", ".", "S", "H", "M", "Y"):
                 continue
-            r = rng.random()
-            if r < 0.022:
-                g[y][x] = "q"
-            elif r < 0.045:
-                g[y][x] = "w"
-            elif r < 0.06:
-                g[y][x] = "e"
+            for (dx, dy) in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nx, ny = x + dx, y + dy
+                if not free(nx, ny):
+                    continue
+                r = rng.random()
+                if g[y][x] == "P" and r < 0.17:
+                    g[ny][nx] = "p" if r < 0.10 else "l"
+                elif g[y][x] in ("S", "H") and r < 0.16:
+                    g[ny][nx] = "b" if r < 0.09 else "x"
+                elif g[y][x] == "Y" and r < 0.14:
+                    g[ny][nx] = "p"
+                elif g[y][x] == "." and r < 0.035:
+                    g[ny][nx] = "n"
+
+    # ---- 出口旁的路牌
+    for e in exits:
+        ex, ey = e["at"]
+        cands = []
+        for (dx, dy) in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1)):
+            cands.append((ex + dx * 2, ey + dy * 2))
+            cands.append((ex + dx, ey + dy))
+        for (cx, cy) in cands:
+            if free(cx, cy):
+                g[cy][cx] = "i"
+                break
+
+    # ---- 大石：草地上零星的粗块，打散大面积草色
+    for _ in range(w * h // 90):
+        x, y = rng.randrange(2, w - 2), rng.randrange(2, h - 2)
+        if free(x, y):
+            g[y][x] = "j"
+
+    _doorsteps(g, events)
+    _prune_orphans(g)
+
+
+def _doorsteps(g, events):
+    """建筑门口正下方铺一块石质踏步，再往下接一段石板/土路，
+    让入口不是"草地上一块孤零零的灰砖"。只改可走格，不改事件格本身。"""
+    h, w = len(g), len(g[0])
+    walk = set(",qwehmnf") | {"."}
+    for (x, y) in events:
+        if not (0 <= x < w and 0 <= y + 1 < h):
+            continue
+        if g[y + 1][x] in walk:
+            g[y + 1][x] = "."
+        if y + 2 < h and g[y + 2][x] in walk:
+            g[y + 2][x] = "." if g[y + 2][x] in ",qwehmnf" else g[y + 2][x]
 
 
 def _area(name, g, events, npcs, exits, enc=0.09):
@@ -177,6 +381,8 @@ def _town_home():
     _put(g, [(5, 14), (6, 14), (7, 14), (8, 14)], "F")
     _rect(g, 30, 15, 34, 17, "~")
     _put(g, [(29, 15), (35, 15), (29, 17), (35, 17)], "P")
+    _rect(g, 30, 12, 31, 14, ".")      # 广场通往池塘的小径
+    _put(g, [(31, 12)], "P")
     # 东出口
     _put(g, [(39, 10)], ">")
     events = {(15, 5): "shop", (19, 5): "inn", (23, 5): "house:1", (11, 10): "gym:1"}
@@ -203,6 +409,12 @@ def _route1():
              (10, 16), (11, 16), (21, 3), (22, 3), (21, 4)], "T")
     _put(g, [(6, 8), (7, 8), (25, 8), (26, 8), (33, 13), (12, 12)], "f")
     _put(g, [(21, 15), (22, 15), (23, 15), (24, 15)], "F")
+    # 南侧绕湖的岔路：有转折、有宽窄变化，不是一条纯色直条
+    _rect(g, 6, 12, 7, 16, ".")
+    _rect(g, 6, 16, 11, 17, ".")
+    _rect(g, 25, 14, 30, 16, ".")
+    _rect(g, 30, 12, 31, 16, ".")
+    _put(g, [(6, 12), (10, 17), (30, 12)], "P")
     _put(g, [(0, 10), (39, 10)], " ")
     _put(g, [(0, 10)], "<")
     _put(g, [(39, 10)], ">")
@@ -235,6 +447,9 @@ def _town_lake():
     _rect(g, 29, 3, 29, 16, "P")
     _rect(g, 30, 2, 38, 2, "P")
     _rect(g, 30, 17, 38, 17, "P")
+    # 湖上木栈桥与钓鱼平台
+    _put(g, [(30, 10), (31, 10), (32, 10), (33, 10)], "d")
+    _put(g, [(33, 9), (33, 11), (34, 10)], "d")
     _put(g, [(3, 3), (4, 3), (3, 4), (6, 16), (7, 16), (29, 13)], "T")
     _put(g, [(4, 8), (5, 8), (6, 8), (25, 5), (26, 5)], "f")
     _put(g, [(20, 0)], "^")

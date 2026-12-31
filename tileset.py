@@ -504,6 +504,15 @@ def _cliff(seed):
 
 
 def build_tiles():
+    """瓦片唯一来源：优先复用 gfx 的地表层（含全部新材质与装饰）。
+    保留本文件内的简化画法作为仅加载 tileset 时的兜底。"""
+    try:
+        import gfx
+        rich = gfx.build_ground()
+        if rich and "#" in rich and "~" in rich:
+            return rich
+    except Exception:
+        pass
     tiles = {
         "#": [_cliff(i) for i in range(4)],
         ",": [_grass(i) for i in range(4)],
