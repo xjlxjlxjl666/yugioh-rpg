@@ -11,27 +11,41 @@ AIGC:
 
 # 游戏王单机版 RPG（YGO RPG）
 
+![YGO RPG 封面](docs/screenshots/cover.png)
+
 GBA 像素画风的《游戏王》单机 RPG：地图探索 + 卡牌对战。战斗系统参考 Master Duel 的指令结构，怪兽区 5 格（双方各 5 槽），魔法 / 陷阱共用 3 格盖放（后场）区，界面保持绿宝石风格的像素表现。
 
 卡牌详情按空格键整屏展开：左侧官方卡图按 210×280 原比例完整显示，右侧数值、种族属性与效果文本一目了然。怪兽、魔法、陷阱走同一套官方卡图流程。
 
 ## 截图
 
-| 地图探索 | 卡牌对战 |
+| 决斗之镇 | 湖畔与道路 |
 | --- | --- |
-| ![地图探索](docs/screenshots/world.png) | ![卡牌对战](docs/screenshots/duel.png) |
+| ![决斗之镇](docs/screenshots/world_town.png) | ![湖畔与道路](docs/screenshots/world_lake.png) |
 
-| 指令菜单（含逃跑） | 陷阱官方卡图 |
+| 卡牌对战 | 陷阱官方卡图 |
 | --- | --- |
-| ![菜单](docs/screenshots/menu.png) | ![陷阱](docs/screenshots/trap.png) |
+| ![卡牌对战](docs/screenshots/duel.png) | ![陷阱官方卡图](docs/screenshots/trap.png) |
 
-![卡组编辑](docs/screenshots/deck.png)
+| 主菜单 | 卡组编辑 |
+| --- | --- |
+| ![主菜单](docs/screenshots/menu.png) | ![卡组编辑](docs/screenshots/deck.png) |
+
+| 卡牌图鉴 | 怪兽大图 |
+| --- | --- |
+| ![卡牌图鉴](docs/screenshots/codex.png) | ![怪兽大图](docs/screenshots/detail.png) |
+
+### 主角「零一」
+
+![主角零一](docs/screenshots/hero.png)
+
+Q 版像素立绘：大头身小的圆脸、蓝眼睛，银白长发、白色短外套配红领结、黑过膝靴，背后一把红刃短刀。四向朝向，每个方向三帧走路，步态带 1px 上下起伏。
 
 ## 下载
 
 不想装 Python 的话，直接下载打包好的 Windows 版：
 
-- [YGO_RPG.exe](https://github.com/xjlxjlxjl666/yugioh-rpg/releases/latest)（Windows 10 x64，约 36 MB，双击即玩）
+- [YGO_RPG.exe](https://github.com/xjlxjlxjl666/yugioh-rpg/releases/latest)（Windows 10 x64，约 37 MB，双击即玩）
 - 全部版本见 [Releases](https://github.com/xjlxjlxjl666/yugioh-rpg/releases)
 
 ## 功能

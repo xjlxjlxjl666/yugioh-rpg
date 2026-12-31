@@ -761,7 +761,7 @@ class Game(object):
         for ln in battle._wrap(self.msg, f2, LOGIC_W - 40)[:4]:
             battle._text(s, f2, ln, 18, yy, C_TEXT)
             yy += 14
-        battle._text(s, f2, "▼ 回车继续", LOGIC_W - 92, y + h - 14, C_GOLD)
+        battle._text(s, f2, "回车继续", LOGIC_W - 70, y + h - 14, C_GOLD)
 
     def draw_menu(self):
         s = self.logic
@@ -779,8 +779,8 @@ class Game(object):
             on = i == self.menu_cur
             if on:
                 s.fill((44, 66, 104), (x + 10, yy - 2, w - 20, 18))
-                s.fill(C_GOLD, (x + 10, yy - 2, w - 20, 18), 1)
-            battle._text(s, self.fonts[1], ("▶ " if on else "   ") + it, x + 16, yy, C_TEXT if not on else C_GOLD)
+                pygame.draw.rect(s, C_GOLD, (x + 10, yy - 2, w - 20, 18), 1)
+            battle._text(s, self.fonts[1], ("> " if on else "  ") + it, x + 16, yy, C_TEXT if not on else C_GOLD)
             yy += 24
 
     def present(self):
@@ -1270,7 +1270,7 @@ class Game(object):
         while True:
             self.logic.fill(C_DARK)
             battle._text(self.logic, self.fonts[0], "卡店  金币 %d" % self.data["coins"], 18, 10, C_GOLD)
-            battle._text(self.logic, self.fonts[2], "↑↓选择  回车买下  R换货  ESC离开", 18, 32, (170, 180, 200))
+            battle._text(self.logic, self.fonts[2], "上下选择  回车买下  R换货  ESC离开", 18, 32, (170, 180, 200))
             y = 52
             for i, c in enumerate(stock):
                 on = (i == cur)
@@ -1357,7 +1357,7 @@ class Game(object):
         cur = [0, 0]
         top = [0, 0]
         rows = 13
-        msg = "选一张卡按回车：卡组↔卡仓 互搬"
+        msg = "选一张卡按回车：卡组和卡仓 互搬"
         while True:
             deck = self.data["deck"]
             col = self.data["collection"]
@@ -1420,7 +1420,7 @@ class Game(object):
                     info = "%s  [%s] %s" % (name, c.kind, c.effect_text())
             battle._text(s, f2, info, 10, 256, C_TEXT, max_w=LOGIC_W - 20)
             battle._text(s, f2, msg, 10, 272, C_GOLD, max_w=LOGIC_W - 20)
-            battle._text(s, f2, "↑↓选择  ←→换栏  回车 加入/移除  S保存  ESC返回",
+            battle._text(s, f2, "上下选择  左右换栏  回车 加入/移除  S保存  ESC返回",
                          10, 290, (168, 180, 200), max_w=LOGIC_W - 20)
             self.present()
             key = self.wait_key()
@@ -1511,7 +1511,7 @@ class Game(object):
             page = idx // per if total else 0
             self.logic.fill(C_DARK)
             battle._text(self.logic, self.fonts[0], "图鉴  %s  %d种" % (race, total), 16, 8, C_GOLD)
-            battle._text(self.logic, self.fonts[2], "←→种族  ↑↓翻看  ESC返回", 16, 30, (170, 180, 200))
+            battle._text(self.logic, self.fonts[2], "左右种族  上下翻看  ESC返回", 16, 30, (170, 180, 200))
             y = 50
             start = page * per
             for i in range(start, min(start + per, total)):
